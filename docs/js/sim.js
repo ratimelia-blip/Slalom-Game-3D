@@ -91,8 +91,9 @@ export function skeleton(pose) {
   // handle hand-hold: low at the hips; reaching pushes it toward the boat
   const hx = chest[0] + 0.28 + 0.5 * reach - 0.1 * arms, hy = hipH + 0.04 + 0.38 * reach + 0.6 * arms;
   L[7] = [hx, hy, -0.14 - 0.4 * arms]; L[8] = [hx, hy, 0.14 + 0.4 * arms];
-  if (one > 0) { // free hand swings out for balance through the turn
-    const o = L[8]; L[8] = [lerp(o[0], chest[0] - 0.15, one), lerp(o[1], chest[1] + 0.2, one), lerp(o[2], 0.62, one)];
+  if (one > 0) { // one hand stays on the handle, the other swings out for balance through the turn
+    const free = (pose.oneSide ?? 1) > 0 ? 8 : 7, sd = free === 8 ? 1 : -1, o = L[free];
+    L[free] = [lerp(o[0], chest[0] - 0.15, one), lerp(o[1], chest[1] + 0.2, one), lerp(o[2], 0.62 * sd, one)];
   }
   L[9] = [1.02, 0.03, 0]; L[10] = [-0.66, 0.03, 0]; L[11] = L[9].slice(); L[12] = L[10].slice();
   // counter-rotation: chest, head and hands face the boat more than the ski does
@@ -264,12 +265,12 @@ export class SlalomSim {
   pylon() { return [this.boat.x - 0.3, 1.25, 0]; }
   pose() {
     const s = this.s;
-    return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, torsoYaw: s.torsoYaw, pitch: s.pitch, roll: clamp(s.roll, -1.08, 1.08), lean: clamp(s.stance * 0.8 + 0.1, -1, 1), crouch: s.crouch, reach: s.reach, oneHand: s.oneHand, armsOut: s.handle ? 0 : 0.8 };
+    return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, torsoYaw: s.torsoYaw, pitch: s.pitch, roll: clamp(s.roll, -1.08, 1.08), lean: clamp(s.stance * 0.8 + 0.1, -1, 1), crouch: s.crouch, reach: s.reach, oneHand: s.oneHand, oneSide: s.oneSide || 1, armsOut: s.handle ? 0 : 0.8 };
   }
   handlePoint() {
     if (this.rag) { const P = this.rag.p; return [(P[7][0] + P[8][0]) / 2, (P[7][1] + P[8][1]) / 2, (P[7][2] + P[8][2]) / 2]; }
     const P = skeleton(this.pose());
-    return this.s.oneHand > 0.5 ? P[7] : [(P[7][0] + P[8][0]) / 2, (P[7][1] + P[8][1]) / 2, (P[7][2] + P[8][2]) / 2];
+    return this.s.oneHand > 0.5 ? P[(this.s.oneSide || 1) > 0 ? 7 : 8] : [(P[7][0] + P[8][0]) / 2, (P[7][1] + P[8][1]) / 2, (P[7][2] + P[8][2]) / 2];
   }
   step(dt, inp) {
     inp = inp || { steer: 0, pitch: 0 };
@@ -331,6 +332,7 @@ export class SlalomSim {
     s.reach = lerp(s.reach, cool ? 0 : wide * (s.z * s.vz > -1 ? 1 : 0.4), Math.min(1, dt * 6 * K));
     s.torsoYaw = lerp(s.torsoYaw, lerp(s.yaw, toBoat, 0.6 + 0.3 * s.reach), Math.min(1, dt * 8));
     const turning = wide > 0.5 && s.z * s.az < 0 && Math.abs(s.az) > 8;
+    if (s.oneHand < 0.05) s.oneSide = Math.sign(s.z) || 1; // which hand lets go: the one on the buoy side
     s.oneHand = lerp(s.oneHand, turning ? 1 : 0, Math.min(1, dt * 6 * K));
     // ---- fore/aft balance: load changes and wakes push you around, ↑/↓ holds you ----
     const noise = this.waterN(this.t) * 0.3 * D.gust;
@@ -458,7 +460,7 @@ export class SlalomSim {
       handle: s.handle, tension: s.tension, yaw: s.yaw, pitch: s.pitch, roll: s.roll, stance: s.stance,
       speed: this.rag ? Math.hypot(...this.rag.velocity(2, 1 / 120)) : this.speed, x: s.x, y: s.y, z: s.z,
       skiOn: this.rag ? this.rag.skiOn : true, stab: this.stability, slowmo: this.slowmo, off: this.off, ev: this.ev,
-      status: this.status.slice(), rope: this.ropeSim.p.map(q => q.slice()), K: this.K, oneHand: s.oneHand, reach: s.reach, endless: this.endless, gateOn: this.gateX === this.off,
+      status: this.status.slice(), rope: this.ropeSim.p.map(q => q.slice()), K: this.K, oneHand: s.oneHand, oneSide: s.oneSide || 1, reach: s.reach, endless: this.endless, gateOn: this.gateX === this.off,
     };
   }
 }

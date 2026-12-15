@@ -330,7 +330,8 @@ class SkierModel {
     // handle
     if (snap.handle) {
       this.handleFree = null;
-      this.handlePos.copy(P[7]).add(P[8]).multiplyScalar(0.5);
+      if ((snap.oneHand || 0) > 0.5) this.handlePos.copy(P[(snap.oneSide || 1) > 0 ? 7 : 8]); // one-handed: handle stays in the holding hand
+      else this.handlePos.copy(P[7]).add(P[8]).multiplyScalar(0.5);
       place(this.handle, _f.copy(this.handlePos).addScaledVector(right, -0.16), _g.copy(this.handlePos).addScaledVector(right, 0.16), true);
     } else {
       const e = snap.rope ? snap.rope[snap.rope.length - 1] : pts[7];
