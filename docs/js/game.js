@@ -1,5 +1,4 @@
 // BUOY/LINE – Waterski Slalom · 3D renderer + game. Built on the RAMP/LINE engine.
-// Generated from build/render_base.js + build/world.js + build/game.js by tools/build.sh
 import * as THREE from '../lib/three.module.js';
 import { Sky } from '../lib/Sky.js';
 import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, clamp, lerp, D2R } from './sim.js';
@@ -976,7 +975,13 @@ function onClean() {
   banner(`6/6 CLEAN PASS  +${num(bonus)}`, run.mode === 'practice' ? 'Practice: same pass again' : sub);
   updateHudStatic();
   const id = sim;
-  setTimeout(() => { if (sim !== id || state !== 'between') return; fade(() => { if (run.mode !== 'practice') run.level++; startPass(); }); }, 1900);
+  const next = () => setTimeout(() => {
+    if (sim !== id) return;
+    if (state === 'paused') return next(); // paused during the banner: carry on after resume
+    if (state !== 'between') return;
+    fade(() => { if (run.mode !== 'practice') run.level++; startPass(); });
+  }, 1900);
+  next();
 }
 function onFail(e) {
   if (run.mode === 'demo') return;
@@ -1236,7 +1241,7 @@ function updateHud() {
   $('#stabFill').style.width = (stb * 100).toFixed(0) + '%'; $('#stabFill').style.background = col; $('#stabDot').style.background = col;
   const load = clamp(s.tension / (2600 * sim.K * sim.K), 0, 1);
   $('#loadFill').style.height = (load * 100) + '%'; $('#loadFill').style.background = load > 0.85 ? '#ff5a4f' : load > 0.6 ? '#ffc53d' : '#5ad1ff';
-  $('#ropeT').textContent = (s.tension / 9.81).toFixed(0);
+  $('#ropeT').textContent = (s.tension / 9.81 / (sim.K * sim.K)).toFixed(0); // superhuman: shown as it feels at 58 km/h
   $('#stanceMark').style.left = (50 + clamp(s.stance, -1, 1) * 50) + '%';
   $('#stanceMark').style.background = Math.abs(s.stance) > 0.65 ? '#ff5a4f' : Math.abs(s.stance) > 0.35 ? '#ffc53d' : '#fff';
   // gate guide in assisted
