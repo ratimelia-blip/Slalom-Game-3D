@@ -1,0 +1,10 @@
+{
+  "name": "buoy-line",
+  "private": true,
+  "description": "BUOY/LINE – 3D waterski slalom (Poti Lake Club)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/sim.test.mjs",
+    "serve": "python3 -m http.server 8080 --directory docs"
+  }
+}

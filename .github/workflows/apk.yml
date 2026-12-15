@@ -1,0 +1,44 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Physics and rules tests
+        run: npm test
+      - name: Copy the web game into the app
+        run: |
+          mkdir -p app/src/main/assets
+          cp -r docs/. app/src/main/assets/
+          rm -f app/src/main/assets/sw.js app/src/main/assets/.nojekyll
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk BuoyLine.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BuoyLine-apk
+          path: BuoyLine.apk
+      - name: Publish release with the APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: BUOY/LINE ${{ github.run_number }}
+          body: Download BuoyLine.apk below and open it on an Android phone (allow "install unknown apps").
+          files: BuoyLine.apk

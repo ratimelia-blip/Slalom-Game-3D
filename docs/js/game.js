@@ -1,0 +1,1406 @@
+// BUOY/LINE – Waterski Slalom · 3D renderer + game. Built on the RAMP/LINE engine.
+// Generated from build/render_base.js + build/world.js + build/game.js by tools/build.sh
+import * as THREE from '../lib/three.module.js';
+import { Sky } from '../lib/Sky.js';
+import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, clamp, lerp, D2R } from './sim.js';
+const ENVS = {
+  morning:  { name: 'Tournament Lake', elev: 36, az: 55, turb: 3, ray: 1.2, mie: 0.0025, sun: 0xffe0b0, sunI: 2.8, hemiS: 0xbfd4f0, hemiG: 0x45553a, hemiI: 0.85, fog: 0xc8d6e2, horizon: [0.8, 0.85, 0.9], zenith: [0.36, 0.55, 0.84], deep: [0.2, 0.17, 0.1], shallow: [0.36, 0.3, 0.18], shore: [0.2, 0.25, 0.12], chop: 0.9, exp: 0.62 },
+  midday:   { name: 'Midday Sun',   elev: 58, az: 200, turb: 2.5, ray: 1.0, mie: 0.003, sun: 0xfff6e8, sunI: 3.2, hemiS: 0xc4dcff, hemiG: 0x4a5c3c, hemiI: 1.0, fog: 0xbfd2e6, horizon: [0.75, 0.84, 0.93], zenith: [0.22, 0.42, 0.78], deep: [0.08, 0.11, 0.08], shallow: [0.2, 0.23, 0.15], shore: [0.1, 0.16, 0.09], chop: 1.0, exp: 0.55 },
+  sunset:   { name: 'Golden Hour',  elev: 4.5, az: 255, turb: 7, ray: 2.8, mie: 0.006, sun: 0xff9a50, sunI: 2.4, hemiS: 0xd8b8b0, hemiG: 0x3c3a30, hemiI: 0.7, fog: 0xe0b89c, horizon: [0.95, 0.72, 0.55], zenith: [0.3, 0.35, 0.55], deep: [0.06, 0.09, 0.12], shallow: [0.13, 0.17, 0.19], shore: [0.08, 0.08, 0.07], chop: 0.75, exp: 0.7 },
+  overcast: { name: 'Overcast',     elev: 30, az: 160, turb: 14, ray: 3.5, mie: 0.02, sun: 0xdde4ea, sunI: 1.1, hemiS: 0xc8d0d8, hemiG: 0x50584c, hemiI: 1.6, fog: 0xaab4bc, horizon: [0.7, 0.74, 0.77], zenith: [0.5, 0.55, 0.6], deep: [0.07, 0.13, 0.14], shallow: [0.12, 0.2, 0.21], shore: [0.14, 0.17, 0.13], chop: 1.5, exp: 0.6 },
+};
+
+const LAKE = { zMin: -58, zMax: 64, xMin: -1100, xMax: 1100 };
+
+function rnd(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+
+// ---------------------------------------------------------------- water
+const waterVS = `
+varying vec3 vWorld;
+void main(){ vec4 w = modelMatrix * vec4(position,1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const waterFS = `
+uniform float uTime, uBoatX, uChop, uFogNear, uFogFar, uExp;
+uniform vec3 uSunDir, uSunCol, uHorizon, uZenith, uDeep, uShallow, uFog, uShore;
+uniform vec4 uTrail[48];
+uniform vec4 uRipple[10];
+varying vec3 vWorld;
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+float uDist;
+vec2 waveGrad(vec2 p, float fade){
+  vec2 g = vec2(0.0);
+  vec2 dirs[7]; float k[7]; float a[7];
+  dirs[0]=normalize(vec2(1.0,0.35)); k[0]=0.32; a[0]=0.05;
+  dirs[1]=normalize(vec2(0.7,-0.8)); k[1]=0.61; a[1]=0.03;
+  dirs[2]=normalize(vec2(-0.3,1.0)); k[2]=1.13; a[2]=0.017;
+  dirs[3]=normalize(vec2(0.95,0.2)); k[3]=2.1; a[3]=0.009;
+  dirs[4]=normalize(vec2(-0.6,-0.7)); k[4]=3.7; a[4]=0.0055;
+  dirs[5]=normalize(vec2(0.2,0.97)); k[5]=6.3; a[5]=0.0032;
+  dirs[6]=normalize(vec2(0.8,-0.5)); k[6]=11.0; a[6]=0.0018;
+  for(int i=0;i<7;i++){
+    float w = sqrt(9.81*k[i]);
+    float ph = dot(dirs[i], p)*k[i] - uTime*w;
+    float f = clamp(1.0 - uDist*k[i]/90.0, 0.0, 1.0);
+    g += dirs[i]*k[i]*a[i]*cos(ph)*f;
+  }
+  // fine ripples
+  float e = 0.08; vec2 q = p*2.7 + vec2(uTime*0.6, uTime*0.4);
+  float n0 = noise(q), nx = noise(q+vec2(e,0.0)), nz = noise(q+vec2(0.0,e));
+  g += vec2(nx-n0, nz-n0)/e*0.02*fade*fade;
+  return g;
+}
+void main(){
+  vec3 toCam = cameraPosition - vWorld; float dist = length(toCam); vec3 V = toCam/dist;
+  float fade = clamp(1.0 - dist/220.0, 0.0, 1.0); uDist = dist;
+  vec2 g = waveGrad(vWorld.xz, fade) * uChop;
+  float foam = 0.0;
+  // boat wake (Kelvin arms + prop wash)
+  float u = uBoatX - vWorld.x - 1.0; float w = abs(vWorld.z);
+  if (u > 0.0 && u < 420.0) {
+    float arm = 0.9 + u*0.33; float aw = 0.35 + u*0.025; float d = w - arm;
+    float A = exp(-d*d/(aw*aw)) * exp(-u/150.0);
+    g.y += sign(vWorld.z) * (-d/(aw*aw)) * A * 0.18;
+    g.x += A * 0.05;
+    foam += A * (0.25 + 0.5*noise(vWorld.xz*1.3)) * exp(-u/50.0);
+    float ww = 0.8 + u*0.018;
+    float wash = exp(-w*w/(ww*ww)) * exp(-u/85.0);
+    foam += wash * (0.55 + 0.6*noise(vWorld.xz*vec2(0.6,1.8) + vec2(-uTime*2.0, 0.0)));
+    g += (vec2(noise(vWorld.xz*3.0+uTime), noise(vWorld.xz*3.0-uTime))-0.5) * wash * 0.6;
+  }
+  // skier spray trail
+  for (int i=0;i<48;i++){
+    vec4 t = uTrail[i];
+    if (t.w > 0.0) { vec2 dd = vWorld.xz - t.xy; float r2 = dot(dd,dd);
+      float s = t.w * exp(-r2/(0.12 + t.z*0.1)) * exp(-t.z/3.0);
+      foam += s * 0.35 * (0.3 + 0.9*noise(vWorld.xz*5.0)); }
+  }
+  // impact ripples
+  for (int i=0;i<10;i++){
+    vec4 r = uRipple[i];
+    if (r.w > 0.0) { float age = uTime - r.z; if (age > 0.0 && age < 9.0) {
+      vec2 dd = vWorld.xz - r.xy; float dl = length(dd) + 1e-3; float rad = age*3.2;
+      float ring = exp(-pow(dl-rad,2.0)*1.6) * r.w * exp(-age*0.45);
+      g += dd/dl * ring * 0.35 * sin((dl-rad)*6.0);
+      foam += exp(-dl*dl/(1.0+age*4.0)) * r.w * exp(-age*0.9) * (0.6+0.7*noise(vWorld.xz*3.0)) + ring*0.15;
+    } }
+  }
+  vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
+  if (!gl_FrontFacing) {
+    // seen from underwater: bright Snell window
+    float c = clamp(dot(normalize(-toCam), vec3(0.0,1.0,0.0)), 0.0, 1.0);
+    vec3 col = mix(uDeep*1.5, uHorizon*0.9 + uSunCol*0.15, smoothstep(0.6, 0.85, c + (g.x+g.y)*0.3));
+    col += foam*0.2;
+    gl_FragColor = vec4(col, 1.0);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    return;
+  }
+  vec3 R = reflect(-V, N);
+  float e = max(R.y, 0.0);
+  vec3 sky = mix(uHorizon, uZenith, pow(e, 0.55));
+  float shoreBand = (1.0 - smoothstep(0.0, 0.07, e)) * smoothstep(40.0, 120.0, dist + 60.0*(1.0-V.y));
+  sky = mix(sky, uShore, shoreBand*0.8);
+  float F = 0.03 + 0.75*pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float sd = max(dot(R, uSunDir), 0.0);
+  vec3 spec = uSunCol * (pow(sd, 900.0)*14.0 + pow(sd, 90.0)*0.6) * smoothstep(-0.02, 0.1, uSunDir.y);
+  float lit = clamp(uSunDir.y*1.2+0.55, 0.45, 1.0);
+  vec3 body = mix(uDeep, uShallow, clamp(0.35 + (g.x*0.4 - g.y*0.2) + (1.0-V.y)*0.15, 0.0, 1.0)) * lit;
+  vec3 col = mix(body, sky, F) + spec;
+  foam = clamp(foam, 0.0, 1.0);
+  col = mix(col, vec3(0.9,0.94,0.96)*(0.55 + 0.45*lit), foam*0.92);
+  float fg = smoothstep(uFogNear, uFogFar, dist);
+  col = mix(col, uFog, fg);
+  gl_FragColor = vec4(col*uExp*1.6, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+function makeWater(env) {
+  const trail = []; for (let i = 0; i < 48; i++) trail.push(new THREE.Vector4(0, 0, 0, 0));
+  const rip = []; for (let i = 0; i < 10; i++) rip.push(new THREE.Vector4(0, 0, -99, 0));
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: waterVS, fragmentShader: waterFS, side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 }, uBoatX: { value: 0 }, uChop: { value: env.chop }, uExp: { value: env.exp },
+      uSunDir: { value: new THREE.Vector3() }, uSunCol: { value: new THREE.Color(env.sun) },
+      uHorizon: { value: new THREE.Vector3(...env.horizon) }, uZenith: { value: new THREE.Vector3(...env.zenith) },
+      uDeep: { value: new THREE.Vector3(...env.deep) }, uShallow: { value: new THREE.Vector3(...env.shallow) },
+      uShore: { value: new THREE.Vector3(...env.shore) }, uFog: { value: new THREE.Color(env.fog) },
+      uFogNear: { value: 300 }, uFogFar: { value: 2600 },
+      uTrail: { value: trail }, uRipple: { value: rip },
+    },
+  });
+  const zA = LAKE.zMin - 4, zB = LAKE.zMax + 4;
+  const geo = new THREE.PlaneGeometry(LAKE.xMax - LAKE.xMin, zB - zA, 1, 1); geo.rotateX(-Math.PI / 2);
+  geo.translate((LAKE.xMax + LAKE.xMin) / 2, 0, (zA + zB) / 2);
+  const m = new THREE.Mesh(geo, mat); m.frustumCulled = false;
+  return m;
+}
+
+// ---------------------------------------------------------------- textures
+function canvasTex(w, h, draw, repeat) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); }
+  return t;
+}
+function grassTexture() {
+  return canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#4b6b32'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4000; i++) { const v = 60 + Math.random() * 60; g.fillStyle = `rgb(${v * 0.62 | 0},${v | 0},${v * 0.38 | 0})`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); }
+  }, [120, 120]);
+}
+function boardTexture(text) {
+  return canvasTex(256, 128, (g, w, h) => {
+    g.fillStyle = '#0d2238'; g.fillRect(0, 0, w, h); g.fillStyle = '#ffffff'; g.fillRect(6, 6, w - 12, h - 12);
+    g.fillStyle = '#0d2238'; g.font = 'bold 84px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, w / 2, h / 2 + 4);
+  });
+}
+function bannerTexture(text, bg, fg) {
+  return canvasTex(1024, 128, (g, w, h) => { g.fillStyle = bg; g.fillRect(0, 0, w, h); g.fillStyle = fg; g.font = 'bold 70px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, w / 2, h / 2 + 3); });
+}
+function cloudTexture(seed) {
+  const r = rnd(seed * 997 + 1);
+  return canvasTex(256, 128, (g, w, h) => {
+    for (let i = 0; i < 26; i++) {
+      const x = 40 + r() * 176, y = 50 + r() * 40, rad = 18 + r() * 34;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+      gr.addColorStop(0, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    }
+  });
+}
+
+// ---------------------------------------------------------------- boat
+function buildBoat() {
+  const grp = new THREE.Group();
+  const secs = 22, len = 6.7;
+  const verts = [], idx = [];
+  const prof = t => { // t: 0 stern .. 1 bow
+    const w = 1.22 * (t < 0.62 ? 1 : Math.sqrt(Math.max(0, 1 - ((t - 0.62) / 0.38) ** 2)));
+    const keel = -0.42 + 0.18 * Math.max(0, t - 0.7) / 0.3; const deck = 0.62 + 0.18 * Math.max(0, t - 0.5) / 0.5;
+    return { w: Math.max(w, 0.02), keel, deck };
+  };
+  const ring = 7;
+  for (let i = 0; i <= secs; i++) {
+    const t = i / secs, x = -len / 2 + t * len, p = prof(t);
+    const pts = [[p.deck, -p.w], [0.12, -p.w * 0.98], [-0.18, -p.w * 0.78], [p.keel, 0], [-0.18, p.w * 0.78], [0.12, p.w * 0.98], [p.deck, p.w]];
+    for (const [y, z] of pts) verts.push(x, y, z);
+  }
+  for (let i = 0; i < secs; i++) for (let j = 0; j < ring - 1; j++) {
+    const a = i * ring + j, b = a + ring;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const hg = new THREE.BufferGeometry(); hg.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3)); hg.setIndex(idx); hg.computeVertexNormals();
+  const hull = new THREE.Mesh(hg, new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide }));
+  hull.castShadow = true; hull.userData.paint = 'hull'; grp.add(hull);
+  // stripe
+  const stripe = new THREE.Mesh(hg.clone().scale(1.003, 0.32, 1.01).translate(0, 0.2, 0), new THREE.MeshStandardMaterial({ color: 0x0b3d91, roughness: 0.3, metalness: 0.2, side: THREE.DoubleSide }));
+  stripe.userData.paint = 'stripe'; grp.add(stripe);
+  // deck + transom
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(len * 0.78, 0.06, 2.3), new THREE.MeshStandardMaterial({ color: 0x5a6068, roughness: 0.8 })); deck.position.set(-0.45, 0.6, 0); grp.add(deck);
+  const tr = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 2.4), hull.material); tr.position.set(-len / 2, 0.18, 0); grp.add(tr);
+  // windshield
+  const ws = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.45, 2.1), new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.05, metalness: 0.6, transparent: true, opacity: 0.55 }));
+  ws.position.set(1.1, 0.86, 0); ws.rotation.z = 0.55; grp.add(ws);
+  // seats + people
+  const seat = new THREE.MeshStandardMaterial({ color: 0xe9e3d6, roughness: 0.7 });
+  for (const [x, z] of [[0.4, 0.55], [0.4, -0.55], [-1.6, 0]]) { const s = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.3, x < 0 ? 2.1 : 0.6), seat); s.position.set(x, 0.78, z); grp.add(s); }
+  const skin = new THREE.MeshStandardMaterial({ color: 0xc98f6b, roughness: 0.7 });
+  for (const [z, col] of [[0.55, 0x1f2a36], [-0.55, 0xd23c2c]]) {
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.45, 4, 8), new THREE.MeshStandardMaterial({ color: col, roughness: 0.8 })); body.position.set(0.35, 1.25, z); grp.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), skin); head.position.set(0.38, 1.68, z); grp.add(head);
+  }
+  // pylon
+  const pyl = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.7, 10), new THREE.MeshStandardMaterial({ color: 0xc8ccd0, metalness: 0.9, roughness: 0.25 })); pyl.position.set(-0.3, 0.95, 0); grp.add(pyl);
+  // engine box
+  const eng = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.35, 0.9), seat); eng.position.set(-0.9, 0.75, 0); grp.add(eng);
+  grp.userData.pylon = new THREE.Vector3(-0.3, 1.28, 0);
+  return grp;
+}
+
+// ---------------------------------------------------------------- skier
+const SUITS = { ocean: [0x123a6b, 0x0c2240], ember: [0xb8361e, 0x3a120c], graphite: [0x2a2e33, 0x15171a], lime: [0x6aa51f, 0x1f3a0c], royal: [0x4a2a8c, 0x1c1236], arctic: [0xd8e2ea, 0x3a4652] };
+const SKIS = { carbon: [0x1a1c20, 0xd0d4d8], race: [0xc81e1e, 0xffffff], arctic: [0xeef2f5, 0x1b5fa8], volt: [0xc8f000, 0x111111], gold: [0xd4a632, 0x222222] };
+const HELMETS = { white: 0xf2f2f2, black: 0x18181a, orange: 0xff6a00, chrome: 0xb8c2cc, blue: 0x1b5fa8 };
+const SKINS = [0xe8b896, 0xc98f6b, 0x9b6745, 0x6b4630];
+const BOATS = { classic: [0xf4f6f8, 0x0b3d91], racer: [0xd7261e, 0xf4f4f4], sky: [0x7cc6ff, 0xffffff], stealth: [0x14161a, 0xe23b2e], golden: [0xc99a1c, 0xfff0a8], camo: [0x4b5a2e, 0xa3a46a] };
+
+function skiGeometry() {
+  // slalom ski: 1.7 m, narrow waist, wide shovel, upturned tip, bevelled tail
+  const L = 1.7, n = 28;
+  const pos = [], idx = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n; const x = -0.66 + t * L;
+    const tip = Math.max(0, (t - 0.84) / 0.16); const y = 0.02 + tip * tip * 0.12;
+    const w = (0.085 + 0.022 * Math.cos((t - 0.5) * 5.2) * (t > 0.2 && t < 0.85 ? 1 : 0.6)) * (t > 0.93 ? Math.cos((t - 0.93) / 0.07 * 1.25) : 1) * (t < 0.03 ? 0.85 : 1);
+    pos.push(x, y + 0.025, -w, x, y + 0.025, w, x, y, -w, x, y, w);
+  }
+  for (let i = 0; i < n; i++) { const a = i * 4, b = a + 4; idx.push(a, a + 1, b, a + 1, b + 1, b, a + 2, b + 2, a + 3, a + 3, b + 2, b + 3, a, b, a + 2, a + 2, b, b + 2, a + 1, a + 3, b + 1, a + 3, b + 3, b + 1); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+
+class SkierModel {
+  constructor(look) {
+    this.g = new THREE.Group();
+    this.mats = {
+      suit: new THREE.MeshStandardMaterial({ color: 0x123a6b, roughness: 0.55, metalness: 0.05 }),
+      suit2: new THREE.MeshStandardMaterial({ color: 0x0c2240, roughness: 0.6 }),
+      vest: new THREE.MeshStandardMaterial({ color: 0x222831, roughness: 0.7 }),
+      skin: new THREE.MeshStandardMaterial({ color: 0xc98f6b, roughness: 0.6 }),
+      glove: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.85 }),
+      helmet: new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.25, metalness: 0.1 }),
+      ski: new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.25, metalness: 0.2 }),
+      skiTop: new THREE.MeshStandardMaterial({ color: 0xd0d4d8, roughness: 0.35 }),
+      boot: new THREE.MeshStandardMaterial({ color: 0x101214, roughness: 0.5 }),
+      handle: new THREE.MeshStandardMaterial({ color: 0x202020, roughness: 0.6 }),
+    };
+    const M = this.mats;
+    const cap = (r, l, m) => { const c = new THREE.Mesh(new THREE.CapsuleGeometry(r, l, 4, 10), m); c.castShadow = true; this.g.add(c); return c; };
+    this.limbs = {
+      thighL: cap(0.085, 0.36, M.suit), thighR: cap(0.085, 0.36, M.suit),
+      shinL: cap(0.065, 0.36, M.suit2), shinR: cap(0.065, 0.36, M.suit2),
+      armUL: cap(0.05, 0.26, M.suit), armUR: cap(0.05, 0.26, M.suit),
+      armLL: cap(0.045, 0.24, M.suit2), armLR: cap(0.045, 0.24, M.suit2),
+    };
+    this.torso = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.52, 0.42), M.vest); this.torso.castShadow = true; this.g.add(this.torso);
+    this.vestStripe = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.06, 0.43), new THREE.MeshStandardMaterial({ color: 0xff6a00, roughness: 0.6 })); this.g.add(this.vestStripe);
+    this.hips = cap(0.13, 0.12, M.suit);
+    this.head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), M.helmet); this.head.castShadow = true; this.g.add(this.head);
+    this.face = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), M.skin); this.g.add(this.face);
+    this.hands = [new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove), new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove)];
+    this.hands.forEach(h => this.g.add(h));
+    const sg = skiGeometry();
+    // one ski, front binding + rear toe plate, fin underneath
+    this.ski = new THREE.Group(); { const grp = this.ski; const sk = new THREE.Mesh(sg, M.ski); sk.castShadow = true; grp.add(sk);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.006, 0.09), M.skiTop); top.position.set(0.05, 0.048, 0); grp.add(top);
+      for (const [x, w] of [[0.2, 0.3], [-0.3, 0.24]]) { const boot = new THREE.Mesh(new THREE.BoxGeometry(w, 0.18, 0.12), M.boot); boot.position.set(x, 0.14, 0); grp.add(boot); }
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 0.008), M.boot); fin.position.set(-0.52, -0.02, 0); grp.add(fin);
+      this.g.add(grp); }
+    this.handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.32, 10), M.handle); this.g.add(this.handle);
+    this.handlePos = new THREE.Vector3(); this.handleFree = null;
+    this.apply(look || {});
+  }
+  apply(look) {
+    const s = SUITS[look.suit] || SUITS.ocean, k = SKIS[look.skis] || SKIS.carbon;
+    this.mats.suit.color.setHex(s[0]); this.mats.suit2.color.setHex(s[1]);
+    this.mats.ski.color.setHex(k[0]); this.mats.skiTop.color.setHex(k[1]);
+    this.mats.helmet.color.setHex(HELMETS[look.helmet] ?? HELMETS.white);
+    this.mats.skin.color.setHex(SKINS[look.skin ?? 1]);
+  }
+  setFirstPerson(fp) { this.head.visible = !fp; this.face.visible = !fp; }
+  update(pts, snap, boatPylon, dt) {
+    const V = (i) => _v[i].set(pts[i][0], pts[i][1], pts[i][2]);
+    for (let i = 0; i < 13; i++) V(i);
+    const P = _v;
+    // body frame
+    const skiN = _b.copy(P[9]).sub(P[10]).cross(_Y).normalize(); const hd = _a.copy(P[8]).sub(P[7]); const right = (snap.oneHand > 0.5 || hd.lengthSq() < 0.01 ? _a.copy(skiN) : hd.normalize().add(skiN.multiplyScalar(0.3))).normalize();
+    const up = _c.copy(P[1]).sub(P[2]).normalize();
+    const sh = (side) => _d.copy(P[1]).addScaledVector(right, side * 0.19).addScaledVector(up, 0.12);
+    const hip = (side) => _e.copy(P[2]).addScaledVector(right, side * 0.11);
+    const L = this.limbs;
+    place(L.thighL, hip(-1), P[3]); place(L.thighR, hip(1), P[4]);
+    place(L.shinL, P[3], P[5]); place(L.shinR, P[4], P[6]);
+    // elbows: bend outward/down between shoulder and hand
+    for (const [side, uA, lA, hi] of [[-1, L.armUL, L.armLL, 7], [1, L.armUR, L.armLR, 8]]) {
+      const s = sh(side).clone(); const h = P[hi];
+      const mid = _f.copy(s).add(h).multiplyScalar(0.5).addScaledVector(right, side * 0.08).addScaledVector(up, -0.06);
+      const d = s.distanceTo(h); if (d < 0.6) mid.addScaledVector(up, -(0.6 - d) * 0.5);
+      place(uA, s, mid); place(lA, mid, h);
+    }
+    // torso
+    this.torso.position.copy(P[1]).add(P[2]).multiplyScalar(0.5).addScaledVector(up, 0.06);
+    const fwd = _j.copy(up).cross(right).normalize();
+    _m.makeBasis(fwd, up, right); this.torso.quaternion.setFromRotationMatrix(_m);
+    this.vestStripe.position.copy(this.torso.position).addScaledVector(up, 0.05); this.vestStripe.quaternion.copy(this.torso.quaternion);
+    place(this.hips, hip(-1).clone(), hip(1));
+    this.head.position.copy(P[0]).addScaledVector(up, 0.03);
+    this.face.position.copy(P[0]).addScaledVector(fwd, 0.05).addScaledVector(up, -0.03);
+    this.hands[0].position.copy(P[7]); this.hands[1].position.copy(P[8]);
+    // ski
+    { const tip = P[9], tail = P[10];
+      const sx = _f.copy(tip).sub(tail).normalize();
+      let sy = _g.copy(up); sy.addScaledVector(sx, -sy.dot(sx)); if (sy.lengthSq() < 1e-4) sy.set(0, 1, 0); sy.normalize();
+      const sz = _i.copy(sx).cross(sy).normalize();
+      _m.makeBasis(sx, sy, sz);
+      this.ski.quaternion.setFromRotationMatrix(_m);
+      this.ski.position.copy(tail).addScaledVector(sx, 0.66).addScaledVector(sy, -0.03); }
+    // handle
+    if (snap.handle) {
+      this.handleFree = null;
+      this.handlePos.copy(P[7]).add(P[8]).multiplyScalar(0.5);
+      place(this.handle, _f.copy(this.handlePos).addScaledVector(right, -0.16), _g.copy(this.handlePos).addScaledVector(right, 0.16), true);
+    } else {
+      const e = snap.rope ? snap.rope[snap.rope.length - 1] : pts[7];
+      this.handlePos.set(e[0], e[1] + 0.02, e[2]);
+      this.handle.position.copy(this.handlePos); this.handle.rotation.set(Math.PI / 2, 0, 0);
+    }
+  }
+}
+const _v = Array.from({ length: 13 }, () => new THREE.Vector3());
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _e = new THREE.Vector3(), _f = new THREE.Vector3(), _g = new THREE.Vector3(), _h = new THREE.Vector3(), _i = new THREE.Vector3();
+const _j = new THREE.Vector3();
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);
+function place(mesh, a, b, raw) {
+  const d = _h.copy(b).sub(a); const len = d.length();
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  if (len > 1e-5) mesh.quaternion.setFromUnitVectors(_Y, d.multiplyScalar(1 / len));
+  if (!raw && mesh.geometry.parameters?.length) { const L0 = mesh.geometry.parameters.length + 2 * mesh.geometry.parameters.radius; mesh.scale.set(1, Math.max(0.3, len / L0 * 1.12), 1); }
+}
+
+// ---------------------------------------------------------------- rope (camera-facing ribbon)
+class Rope {
+  constructor() {
+    this.N = 24;
+    this.pos = new Float32Array((this.N + 1) * 2 * 3);
+    const idx = []; for (let i = 0; i < this.N; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    this.geo = new THREE.BufferGeometry(); this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3)); this.geo.setIndex(idx);
+    this.mesh = new THREE.Mesh(this.geo, new THREE.MeshBasicMaterial({ color: 0xd6d9d2, side: THREE.DoubleSide }));
+    this.mesh.frustumCulled = false;
+    this.sag = 0;
+  }
+  // draw the simulated rope (points come from the physics) as a camera-facing ribbon
+  update(pts, cam) {
+    const N = pts.length - 1;
+    if (N !== this.N) return;
+    const p = new THREE.Vector3(), side = new THREE.Vector3(), dir = new THREE.Vector3(), toCam = new THREE.Vector3();
+    for (let i = 0; i <= N; i++) {
+      p.set(...pts[i]);
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(N, i + 1)];
+      dir.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
+      toCam.subVectors(cam, p); const dist = toCam.length();
+      side.crossVectors(dir, toCam).normalize().multiplyScalar(Math.max(0.006, dist * 0.0011));
+      this.pos.set([p.x - side.x, p.y - side.y, p.z - side.z, p.x + side.x, p.y + side.y, p.z + side.z], i * 6);
+    }
+    this.geo.attributes.position.needsUpdate = true;
+  }
+}
+
+// ---------------------------------------------------------------- particles (spray)
+const sprayVS = `
+attribute float aSize; attribute float aLife; attribute float aSeed;
+varying float vLife; varying float vSeed;
+uniform float uScale;
+void main(){ vLife = aLife; vSeed = aSeed; vec4 mv = modelViewMatrix * vec4(position,1.0);
+  gl_PointSize = aSize * uScale / max(0.2, -mv.z); gl_Position = projectionMatrix * mv; }`;
+const sprayFS = `
+varying float vLife; varying float vSeed; uniform vec3 uCol;
+void main(){ vec2 c = gl_PointCoord - 0.5; float d = length(c); if (d > 0.5) discard;
+  float a = smoothstep(0.5, 0.1, d) * clamp(vLife, 0.0, 1.0) * (0.55 + 0.25*vSeed);
+  gl_FragColor = vec4(uCol * (0.85 + 0.25*(1.0-d)), a); }`;
+class Spray {
+  constructor(n = 4000) {
+    this.n = n; this.i = 0;
+    this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3);
+    this.life = new Float32Array(n); this.max = new Float32Array(n); this.size = new Float32Array(n); this.seed = new Float32Array(n);
+    this.kind = new Uint8Array(n);
+    for (let i = 0; i < n; i++) { this.seed[i] = Math.random(); this.p[i * 3 + 1] = -999; }
+    const g = this.geo = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.p, 3));
+    g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
+    g.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1));
+    this.mat = new THREE.ShaderMaterial({ vertexShader: sprayVS, fragmentShader: sprayFS, transparent: true, depthWrite: false,
+      uniforms: { uScale: { value: 300 }, uCol: { value: new THREE.Color(0.92, 0.96, 1.0) } } });
+    this.points = new THREE.Points(g, this.mat); this.points.frustumCulled = false;
+  }
+  emit(x, y, z, vx, vy, vz, size, life, kind = 0) {
+    const i = this.i; this.i = (this.i + 1) % this.n;
+    this.p[i * 3] = x; this.p[i * 3 + 1] = y; this.p[i * 3 + 2] = z;
+    this.v[i * 3] = vx; this.v[i * 3 + 1] = vy; this.v[i * 3 + 2] = vz;
+    this.life[i] = 1; this.max[i] = life; this.size[i] = size; this.kind[i] = kind;
+  }
+  burst(x, z, strength, dirx = 0, dirz = 0) {
+    const n = Math.min(500, 40 + strength * 22);
+    for (let k = 0; k < n; k++) {
+      const a = Math.random() * 6.283, r = Math.random();
+      const up = (2 + Math.random() * 5) * (0.4 + strength * 0.07);
+      const out = (0.5 + r * 3) * (0.4 + strength * 0.05);
+      this.emit(x + Math.cos(a) * r * 0.6, 0.05, z + Math.sin(a) * r * 0.6, Math.cos(a) * out + dirx * 0.35, up, Math.sin(a) * out + dirz * 0.35, 0.18 + Math.random() * 0.4, 0.8 + Math.random() * 1.4);
+    }
+  }
+  update(dt, underwater) {
+    for (let i = 0; i < this.n; i++) {
+      if (this.life[i] <= 0) continue;
+      const k = this.kind[i];
+      this.life[i] -= dt / this.max[i];
+      const j = i * 3;
+      if (k === 1) { // bubble
+        this.v[j + 1] += 3 * dt; this.v[j] *= 0.98; this.v[j + 2] *= 0.98;
+        if (this.p[j + 1] > -0.02) this.life[i] = 0;
+      } else {
+        this.v[j + 1] -= 9.81 * dt; const drag = Math.exp(-dt * 1.6); this.v[j] *= drag; this.v[j + 2] *= drag;
+        this.size[i] *= 1 + dt * 0.6;
+        if (this.p[j + 1] < 0 && this.v[j + 1] < 0) this.life[i] = Math.min(this.life[i], 0.05);
+      }
+      this.p[j] += this.v[j] * dt; this.p[j + 1] += this.v[j + 1] * dt; this.p[j + 2] += this.v[j + 2] * dt;
+      if (this.life[i] <= 0) this.p[j + 1] = -999;
+    }
+    this.geo.attributes.position.needsUpdate = true; this.geo.attributes.aLife.needsUpdate = true; this.geo.attributes.aSize.needsUpdate = true;
+  }
+}
+
+// ---------------------------------------------------------------- lens: GoPro barrel distortion + droplets + underwater
+const postVS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const postFS = `
+uniform sampler2D tScene; uniform sampler2D tDrops; uniform float uK, uAspect, uUnder, uTime, uFlash, uVig, uCA, uDropsOn;
+varying vec2 vUv;
+void main(){
+  vec2 c = vUv - 0.5; c.x *= uAspect;
+  float r2 = dot(c,c);
+  float f = 1.0 + uK*r2 + uK*0.35*r2*r2;
+  vec2 cc = c / (1.0 + uK*0.38); // keep edges filled (crop)
+  cc *= f; cc.x /= uAspect; vec2 uv = cc + 0.5;
+  vec4 dr = texture2D(tDrops, vUv);
+  vec2 off = (dr.rg - 0.5) * 0.09 * dr.b * uDropsOn;
+  uv += off;
+  float ca = uCA * r2;
+  vec3 col;
+  col.r = texture2D(tScene, uv + (uv-0.5)*ca).r;
+  col.g = texture2D(tScene, uv).g;
+  col.b = texture2D(tScene, uv - (uv-0.5)*ca).b;
+  col *= 1.0 + dr.b*uDropsOn*0.15;
+  if (uUnder > 0.0) {
+    float caust = pow(abs(sin(uv.x*40.0+uTime*2.0)*sin(uv.y*33.0-uTime*1.7)), 6.0);
+    col = mix(col, vec3(0.05,0.32,0.38)*(0.7+0.6*(1.0-uv.y)) + caust*0.08, 0.55*uUnder);
+  }
+  float vig = smoothstep(0.95, 0.25, length(vUv-0.5)*1.25);
+  col *= mix(1.0, vig, uVig);
+  col += uFlash;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+class Lens {
+  constructor(renderer) {
+    this.r = renderer;
+    this.rt = new THREE.WebGLRenderTarget(4, 4, { samples: 4, type: THREE.HalfFloatType });
+    this.rt.texture.colorSpace = THREE.SRGBColorSpace;
+    this.dropCanvas = document.createElement('canvas'); this.dropCanvas.width = 256; this.dropCanvas.height = 144;
+    this.dctx = this.dropCanvas.getContext('2d');
+    this.dropTex = new THREE.CanvasTexture(this.dropCanvas);
+    this.drops = [];
+    this.sprite = this.makeDropSprite();
+    this.mat = new THREE.ShaderMaterial({ vertexShader: postVS, fragmentShader: postFS, depthTest: false, depthWrite: false,
+      uniforms: { tScene: { value: this.rt.texture }, tDrops: { value: this.dropTex }, uK: { value: 0.3 }, uAspect: { value: 1.7 }, uUnder: { value: 0 }, uTime: { value: 0 }, uFlash: { value: 0 }, uVig: { value: 0.6 }, uCA: { value: 0.004 }, uDropsOn: { value: 1 } } });
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.mat); this.quad.frustumCulled = false;
+    this.scene = new THREE.Scene(); this.scene.add(this.quad);
+    this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.dirty = true;
+    this.clearDrops();
+  }
+  makeDropSprite() {
+    const s = 64, c = document.createElement('canvas'); c.width = c.height = s; const g = c.getContext('2d'); const im = g.createImageData(s, s);
+    for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+      const dx = (x - s / 2) / (s / 2), dy = (y - s / 2) / (s / 2), d = Math.hypot(dx, dy); const i = (y * s + x) * 4;
+      if (d < 1) { const h = Math.sqrt(1 - d * d); im.data[i] = 128 + dx * 127 * (1 - h * 0.3); im.data[i + 1] = 128 + dy * 127 * (1 - h * 0.3); im.data[i + 2] = 255 * Math.min(1, (1 - d) * 3); im.data[i + 3] = 255 * Math.min(1, (1 - d) * 4); }
+    }
+    g.putImageData(im, 0, 0); return c;
+  }
+  clearDrops() { this.drops.length = 0; this.dirty = true; }
+  addDrops(n, big = 1) {
+    for (let i = 0; i < n; i++) this.drops.push({ x: Math.random(), y: Math.random() * 0.85 + 0.1, r: (0.006 + Math.random() * 0.03) * big, life: 2 + Math.random() * 4, vy: Math.random() * 0.02 });
+    if (this.drops.length > 90) this.drops.splice(0, this.drops.length - 90);
+    this.dirty = true;
+  }
+  update(dt) {
+    if (this.drops.length) {
+      for (const d of this.drops) { d.life -= dt; d.y -= d.vy * dt * (d.r > 0.02 ? 3 : 1); }
+      this.drops = this.drops.filter(d => d.life > 0); this.dirty = true;
+    }
+    if (!this.dirty) return;
+    const g = this.dctx, W = 256, H = 144;
+    g.globalCompositeOperation = 'source-over'; g.fillStyle = 'rgb(128,128,0)'; g.fillRect(0, 0, W, H);
+    for (const d of this.drops) { const a = Math.min(1, d.life); g.globalAlpha = a; const r = d.r * W; g.drawImage(this.sprite, d.x * W - r, (1 - d.y) * H - r, r * 2, r * 2); }
+    g.globalAlpha = 1; this.dropTex.needsUpdate = true; this.dirty = false;
+  }
+  setSize(w, h, pr) { this.rt.setSize(Math.round(w * pr), Math.round(h * pr)); this.mat.uniforms.uAspect.value = w / h; }
+  render(scene, camera) {
+    this.r.setRenderTarget(this.rt); this.r.render(scene, camera);
+    this.r.setRenderTarget(null); this.r.render(this.scene, this.cam);
+  }
+}
+
+
+// ---------------------------------------------------------------- the world
+// Scenery repeats every SET metres along the lake so Endless can run forever:
+// the whole venue snaps forward by whole sets when the camera passes a set.
+const SCN = RULES.SET * 2; // scenery tile length (two sets = 492 m)
+function buoyMat(color, emissive = 0x000000) { return new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.02, emissive, emissiveIntensity: 0 }); }
+function makeBuoy(r, mat) {
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12), mat); b.position.y = r * 0.45; b.castShadow = true; g.add(b);
+  return g;
+}
+class World {
+  constructor(renderer, opts) {
+    this.r = renderer;
+    this.scene = new THREE.Scene();
+    this.quality = opts.quality || 'high';
+    this.env = ENVS[opts.env] || ENVS.morning;
+    this.time = 0;
+    const S = this.scene;
+    this.sun = new THREE.DirectionalLight(this.env.sun, this.env.sunI);
+    this.sun.castShadow = this.quality !== 'low';
+    const sm = this.quality === 'high' ? 2048 : 1024;
+    this.sun.shadow.mapSize.set(sm, sm);
+    const sc = this.sun.shadow.camera; sc.left = -30; sc.right = 30; sc.top = 30; sc.bottom = -30; sc.near = 1; sc.far = 400;
+    this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.04;
+    S.add(this.sun); S.add(this.sun.target);
+    this.hemi = new THREE.HemisphereLight(this.env.hemiS, this.env.hemiG, this.env.hemiI); S.add(this.hemi);
+    S.fog = new THREE.Fog(this.env.fog, 400, 2800);
+    this.sky = new Sky(); this.sky.scale.setScalar(9000); S.add(this.sky);
+    this.sunDir = new THREE.Vector3();
+    this.applyEnv();
+    this.water = makeWater(this.env); S.add(this.water);
+    this.venue = new THREE.Group(); S.add(this.venue);
+    for (let k = -1; k <= 1; k++) { const tile = this.buildVenueTile(k); tile.position.x = k * SCN; this.venue.add(tile); }
+    this.buildFar();
+    this.course = this.buildCourse(); S.add(this.course.group);
+    this.prevCourse = this.buildCourse(); S.add(this.prevCourse.group); // the set just skied, in Endless
+    for (const g of [...this.prevCourse.entry, ...this.prevCourse.exit]) g.visible = false;
+    this.prevCourse.ringM.forEach(m => m.opacity = 0.6); this.prevCourse.turnM.forEach(m => m.emissiveIntensity = 0.3);
+    this.boat = buildBoat(); S.add(this.boat);
+    this.skier = new SkierModel(opts.look); S.add(this.skier.g);
+    this.rope = new Rope(); S.add(this.rope.mesh);
+    this.spray = new Spray(this.quality === 'low' ? 1500 : 4000); S.add(this.spray.points);
+    this.trail = []; this.ripples = []; this.ripI = 0;
+    this.pylonW = new THREE.Vector3();
+    this.setOffset(0);
+  }
+  applyEnv() {
+    const e = this.env, u = this.sky.material.uniforms;
+    u.turbidity.value = e.turb; u.rayleigh.value = e.ray; u.mieCoefficient.value = e.mie; u.mieDirectionalG.value = 0.72;
+    const phi = THREE.MathUtils.degToRad(90 - e.elev), th = THREE.MathUtils.degToRad(e.az);
+    this.sunDir.setFromSphericalCoords(1, phi, th);
+    u.sunPosition.value.copy(this.sunDir);
+    const pm = new THREE.PMREMGenerator(this.r);
+    const tmp = new THREE.Scene(); const sk = new Sky(); sk.scale.setScalar(1000);
+    sk.material.uniforms.turbidity.value = e.turb; sk.material.uniforms.rayleigh.value = e.ray; sk.material.uniforms.sunPosition.value.copy(this.sunDir); tmp.add(sk);
+    this.scene.environment = pm.fromScene(tmp, 0, 1, 2000).texture; pm.dispose();
+  }
+  // shores, trees, crowd and the judges' tower for one 492 m stretch of lake
+  buildVenueTile(k) {
+    const G = new THREE.Group(), r = rnd(7); // identical tiles, so shifting by a tile is seamless
+    const grass = this._grass || (this._grass = new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 0.95 }));
+    const sand = this._sand || (this._sand = new THREE.MeshStandardMaterial({ color: 0x5b6640, roughness: 1 }));
+    for (const side of [-1, 1]) {
+      const inner = side < 0 ? LAKE.zMin : LAKE.zMax, outer = inner + side * 700;
+      const g = new THREE.PlaneGeometry(SCN, 700, 24, 24); g.rotateX(-Math.PI / 2);
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) { const dz = p.getZ(i) * side + 350; p.setY(i, 0.35 + Math.min(16, dz * dz * 0.00005) * (0.6 + 0.4 * Math.sin(p.getX(i) * 0.013 + k))); }
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, grass); m.position.set(0, 0, (inner + outer) / 2 + side * 6); m.receiveShadow = true; G.add(m);
+      const bg = new THREE.BufferGeometry(); const zA = inner, zB = inner + side * 6;
+      bg.setAttribute('position', new THREE.Float32BufferAttribute([-SCN / 2, -0.5, zA, SCN / 2, -0.5, zA, -SCN / 2, 0.36, zB, SCN / 2, 0.36, zB], 3));
+      bg.setIndex(side < 0 ? [0, 1, 2, 1, 3, 2] : [0, 2, 1, 1, 2, 3]); bg.computeVertexNormals();
+      const beach = new THREE.Mesh(bg, sand); beach.receiveShadow = true; G.add(beach);
+    }
+    // trees
+    const nT = this.quality === 'low' ? 260 : this.quality === 'med' ? 520 : 900;
+    const trunkG = new THREE.CylinderGeometry(0.18, 0.28, 3, 5); trunkG.translate(0, 1.5, 0);
+    const pineG = new THREE.ConeGeometry(2.2, 8, 7); pineG.translate(0, 6.5, 0);
+    const leafG = new THREE.IcosahedronGeometry(3, 0); leafG.translate(0, 5.2, 0);
+    const trunks = new THREE.InstancedMesh(trunkG, this._trunkM || (this._trunkM = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 })), nT);
+    const pines = new THREE.InstancedMesh(pineG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), nT);
+    const leafs = new THREE.InstancedMesh(leafG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), nT);
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), Sv = new THREE.Vector3(), Pv = new THREE.Vector3(), C = new THREE.Color();
+    let np = 0, nl = 0, nt = 0;
+    for (let i = 0; i < nT; i++) {
+      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 16 : LAKE.zMax + 16, depth = Math.pow(r(), 1.6) * 320;
+      const x = (r() - 0.5) * SCN, z = edge + side * depth;
+      if (side < 0 && depth < 40 && Math.abs(x - 100) < 75) continue; // grandstand + tower
+      const sc = 0.7 + r() * 0.9;
+      Pv.set(x, 0.3, z); Q.setFromAxisAngle(_Y, r() * 6.28); Sv.set(sc, sc * (0.8 + r() * 0.5), sc);
+      M.compose(Pv, Q, Sv); trunks.setMatrixAt(nt++, M);
+      if (r() < 0.55) { pines.setMatrixAt(np, M); C.setHSL(0.3 + r() * 0.06, 0.32, 0.12 + r() * 0.06); pines.setColorAt(np++, C); }
+      else { leafs.setMatrixAt(nl, M); C.setHSL(0.2 + r() * 0.1, 0.35, 0.15 + r() * 0.08); leafs.setColorAt(nl++, C); }
+    }
+    pines.count = np; leafs.count = nl; trunks.count = nt;
+    for (const m of [trunks, pines, leafs]) G.add(m);
+    // grandstand, crowd, judges' tower beside the middle of the course
+    const zS = LAKE.zMin - 12, standM = this._standM || (this._standM = new THREE.MeshStandardMaterial({ color: 0x8d969e, roughness: 0.8 }));
+    for (let j = 0; j < 6; j++) { const st = new THREE.Mesh(new THREE.BoxGeometry(70, 0.6, 2), standM); st.position.set(100, 0.6 + j * 0.6, zS - j * 2); st.receiveShadow = true; G.add(st); }
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(72, 0.3, 14), new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.6 })); roof.position.set(100, 7.5, zS - 5); G.add(roof);
+    for (const x of [65, 100, 135]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 7, 6), standM); p.position.set(x, 4, zS - 11); G.add(p); }
+    const crowdN = this.quality === 'low' ? 150 : 420;
+    const crowd = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.22, 0.5, 2, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), crowdN);
+    for (let i = 0; i < crowdN; i++) { const row = i % 6; Pv.set(67 + r() * 66, 1.45 + row * 0.6, zS - row * 2 + (r() - 0.5) * 0.6); M.compose(Pv, Q.identity(), Sv.set(1, 1, 1)); crowd.setMatrixAt(i, M); C.setHSL(r(), 0.35, 0.3 + r() * 0.3); crowd.setColorAt(i, C); }
+    (this.crowds || (this.crowds = [])).push(crowd); G.add(crowd);
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 7, 5), new THREE.MeshStandardMaterial({ color: 0xdfe4e8, roughness: 0.7 })); tower.position.set(RULES.BUOY_X[2] + 20, 3.5, LAKE.zMin - 4); G.add(tower);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(5.05, 1.4, 5.05), new THREE.MeshStandardMaterial({ color: 0x1d2a36, roughness: 0.1, metalness: 0.6 })); win.position.set(RULES.BUOY_X[2] + 20, 5.6, LAKE.zMin - 4); G.add(win);
+    const ban = new THREE.Mesh(new THREE.PlaneGeometry(40, 2.2), new THREE.MeshBasicMaterial({ map: this._banTex || (this._banTex = bannerTexture('WATERSKI SLALOM  •  POTI LAKE CLUB', '#0b2a4a', '#ffffff')), fog: true }));
+    ban.position.set(100, 8.4, zS + 2.05); G.add(ban);
+    return G;
+  }
+  buildFar() {
+    const S = this.scene, r = rnd(11);
+    const hillM = new THREE.MeshStandardMaterial({ color: 0x41573a, roughness: 1, flatShading: true });
+    this.far = new THREE.Group(); S.add(this.far);
+    for (let i = 0; i < 26; i++) {
+      const a = i / 26 * Math.PI * 2, d = 1900 + r() * 600, h = 18 + r() * 35;
+      const hm = new THREE.Mesh(new THREE.ConeGeometry(260 + r() * 300, h, 6), hillM);
+      hm.position.set(Math.cos(a) * d, h / 2 - 10, Math.sin(a) * d); hm.rotation.y = r() * 3; this.far.add(hm);
+    }
+    for (let i = 0; i < 18; i++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTexture(i), transparent: true, opacity: this.env === ENVS.overcast ? 0.9 : 0.75, depthWrite: false, fog: false }));
+      const a = r() * 6.28, d = 900 + r() * 1800; sp.position.set(Math.cos(a) * d, 260 + r() * 380, Math.sin(a) * d); sp.scale.set(500 + r() * 600, 160 + r() * 140, 1); this.far.add(sp);
+    }
+  }
+  // IWWF slalom course: 6 turn buoys, entry/exit gates, boat guide buoys, pre-gates
+  buildCourse() {
+    const group = new THREE.Group();
+    const turnM = [0, 1, 2, 3, 4, 5].map(() => buoyMat(0xe2231a, 0x33ff66));
+    const gateM = buoyMat(0xff8a00), guideM = buoyMat(0xffd200), preM = buoyMat(0xff8a00);
+    const turn = RULES.BUOY_X.map((x, i) => { const b = makeBuoy(0.23, turnM[i]); b.position.set(x, 0, buoySide(i) * RULES.BX); group.add(b); return b; });
+    // the made/missed ring that lights up around a turn buoy
+    const ringM = turn.map(() => new THREE.MeshBasicMaterial({ color: 0x3ddc84, transparent: true, opacity: 0, depthWrite: false }));
+    const rings = turn.map((b, i) => { const m = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.7, 32), ringM[i]); m.rotation.x = -Math.PI / 2; m.position.set(b.position.x, 0.05, b.position.z); group.add(m); return m; });
+    const gates = [];
+    for (const x of [0, RULES.EXIT]) for (const z of [-RULES.GATE, RULES.GATE]) { const g = makeBuoy(0.2, gateM); g.position.set(x, 0, z); group.add(g); gates.push(g); }
+    // pre-gates 55 m before the entry gate
+    const pre = []; for (const z of [-RULES.GATE, RULES.GATE]) { const g = makeBuoy(0.18, preM); g.position.set(-55, 0, z); group.add(g); pre.push(g); }
+    for (const x of [...RULES.BUOY_X, 0, RULES.EXIT]) for (const z of [-RULES.GUIDE, RULES.GUIDE]) { const g = makeBuoy(0.12, guideM); g.position.set(x, 0, z); group.add(g); }
+    return { group, turn, turnM, rings, ringM, gates, entry: [...gates.slice(0, 2), ...pre], exit: gates.slice(2) };
+  }
+  setOffset(off, endless, gateOn = true) { this.course.group.position.x = off; this.prevCourse.group.position.x = off - RULES.SET; this.prevCourse.group.visible = !!endless && !gateOn; this.course.entry.forEach(g => g.visible = gateOn); this.course.exit.forEach(g => g.visible = !endless); }
+  setStatus(status) {
+    for (let i = 0; i < 6; i++) {
+      const st = status[i], m = this.course.turnM[i], rm = this.course.ringM[i];
+      const want = st === 1 ? 0.85 : st === 2 ? 0.85 : 0;
+      rm.color.setHex(st === 2 ? 0xff4a3d : 0x3ddc84);
+      rm.opacity += (want - rm.opacity) * 0.15;
+      m.emissive.setHex(st === 2 ? 0xff2200 : 0x22ff66); m.emissiveIntensity += ((st ? 0.45 : 0) - m.emissiveIntensity) * 0.15;
+    }
+  }
+  setLook(look) { this.skier.apply(look); if (look.boat) this.paintBoat(look.boat); }
+  paintBoat(id) { const c = BOATS[id] || BOATS.classic; this.boat.traverse(o => { if (o.userData.paint === 'hull') o.material.color.setHex(c[0]); if (o.userData.paint === 'stripe') o.material.color.setHex(c[1]); }); }
+  reset() {
+    for (const r of this.water.material.uniforms.uRipple.value) r.set(0, 0, -99, 0);
+    for (const t of this.water.material.uniforms.uTrail.value) t.set(0, 0, 0, 0);
+    this.trail.length = 0;
+    const sp = this.spray; sp.life.fill(0); for (let i = 0; i < sp.n; i++) sp.p[i * 3 + 1] = -999; sp.geo.attributes.position.needsUpdate = true;
+    this._under = false; this.scene.fog = new THREE.Fog(this.env.fog, 400, 2800);
+    this.skier.handleFree = null; this.cheer = 0;
+    for (const b of this.course.turn) { b.position.y = 0; b.rotation.set(0, 0, 0); b.userData.hit = 0; }
+  }
+  addRipple(x, z, s) { const r = this.water.material.uniforms.uRipple.value[this.ripI]; r.set(x, z, this.time, clamp(s / 10, 0.2, 1.6)); this.ripI = (this.ripI + 1) % 10; }
+  update(snap, dt, cam) {
+    this.time += dt;
+    const u = this.water.material.uniforms;
+    u.uTime.value = this.time; u.uBoatX.value = snap.boatX;
+    u.uSunDir.value.copy(this.sunDir);
+    // the lake plane and the scenery follow the action along the course
+    this.water.position.x = Math.round(cam.position.x / 50) * 50;
+    this.venue.position.x = Math.round(cam.position.x / SCN) * SCN;
+    this.far.position.x = cam.position.x;
+    this.setOffset(snap.off, snap.endless, snap.gateOn);
+    this.setStatus(snap.status);
+    // buoys bob; a ski that runs over one pushes it under
+    for (let i = 0; i < 6; i++) {
+      const b = this.course.turn[i], wx = b.position.x + snap.off, wz = b.position.z;
+      const near = Math.hypot(snap.x - wx, snap.z - wz) < 0.6 && snap.y < 0.3 && snap.skiOn;
+      if (near && !b.userData.hit) { b.userData.hit = 1; this.addRipple(wx, wz, 2); this.spray.burst(wx, wz, 2); }
+      b.userData.hit = Math.max(0, (b.userData.hit || 0) - dt * 0.8);
+      b.position.y = Math.sin(this.time * 2 + i) * 0.02 - (b.userData.hit || 0) * 0.35;
+      b.rotation.z = Math.sin(this.time * 1.3 + i) * 0.08;
+    }
+    // boat
+    this.boat.position.set(snap.boatX, 0.02 + Math.sin(this.time * 2.2) * 0.02, 0);
+    this.boat.rotation.z = 0.04 + Math.sin(this.time * 1.7) * 0.006; this.boat.rotation.x = Math.sin(this.time * 1.3) * 0.006;
+    this.boat.updateMatrixWorld();
+    this.pylonW.copy(this.boat.userData.pylon).applyMatrix4(this.boat.matrixWorld);
+    // skier + rope
+    this.skier.update(snap.pts, snap, this.pylonW, dt);
+    if (snap.rope) this.rope.update(snap.rope, cam.position);
+    // spray trail on the water
+    const onWater = (snap.phase === 'ski' || snap.phase === 'cooldown') && snap.y < 0.1;
+    this._trailT = (this._trailT || 0) + dt;
+    if (this._trailT > 0.05) {
+      this._trailT = 0;
+      for (const t of this.trail) t.age += 0.05;
+      if (onWater) this.trail.unshift({ x: snap.x - 0.5 * Math.cos(snap.yaw), z: snap.z - 0.5 * Math.sin(snap.yaw), age: 0, s: clamp(snap.speed / (22 * snap.K), 0.3, 1.2) });
+      if (this.trail.length > 48) this.trail.length = 48;
+      const tu = u.uTrail.value;
+      for (let i = 0; i < 48; i++) { const t = this.trail[i]; if (t) tu[i].set(t.x, t.z, t.age, t.s); else tu[i].set(0, 0, 0, 0); }
+    }
+    // rooster tail: a slalom ski throws a wall of spray off its edge in the turns
+    if (onWater && snap.speed > 6) {
+      const lean = Math.abs(snap.roll), n = Math.floor(clamp(snap.speed / (6 * snap.K), 1, 6) * (this.quality === 'low' ? 1 : 2) * (0.5 + lean * 1.6));
+      const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1), sp = snap.speed / snap.K;
+      for (let k = 0; k < n; k++) {
+        const back = -0.45 - Math.random() * 0.35, out = (1 + Math.random() * 2.5) * (0.35 + lean * 1.4);
+        this.spray.emit(snap.x + cy * back + sy * side * 0.12, 0.05, snap.z + sy * back - cy * side * 0.12,
+          sp * 0.12 * cy - sy * side * out, 0.8 + Math.random() * (1.2 + lean * 3), sp * 0.12 * sy + cy * side * out,
+          0.07 + Math.random() * 0.12, 0.5 + Math.random() * 0.6);
+      }
+    }
+    if (Math.random() < 0.8) for (const s of [-1, 1]) this.spray.emit(snap.boatX - 3.3, 0.1, s * (0.9 + Math.random() * 0.4), 6 + Math.random() * 3, 0.6 + Math.random() * 1.2, s * (0.6 + Math.random()), 0.15 + Math.random() * 0.2, 0.8);
+    this.spray.update(dt, cam.position.y < 0);
+    this.spray.mat.uniforms.uScale.value = this.r.domElement.height * 0.5;
+    const tgt = _f.set(snap.x, 0, snap.z);
+    this.sun.target.position.copy(tgt); this.sun.position.copy(tgt).addScaledVector(this.sunDir, 150);
+    if (this.cheer) { for (const c of this.crowds) c.position.y = Math.abs(Math.sin(this.time * 9)) * 0.08 * this.cheer; this.cheer = Math.max(0, this.cheer - dt * 0.3); }
+    const under = cam.position.y < -0.02;
+    if (under !== this._under) { this._under = under; this.scene.fog = under ? new THREE.Fog(0x0d4450, 0.5, 18) : new THREE.Fog(this.env.fog, 400, 2800); }
+  }
+}
+
+// ============================================================================
+// GAME – loop, cameras, input, modes, HUD, replays, progression
+// ============================================================================
+const $ = s => document.querySelector(s);
+const fmt = (d, n = 1) => (d == null ? '–' : (+d).toFixed(n));
+const num = n => Math.round(n).toLocaleString('en-US');
+const APP = window.AndroidApp || null; // set by the Android wrapper; absent in a browser
+
+// ---------------------------------------------------------------- save
+const SAVE_KEY = 'buoyline.save.v1';
+const CAMS = [['chase', 'Chase'], ['helmet', 'Skier POV'], ['boat', 'Boat'], ['side', 'Side'], ['drone', 'Drone'], ['tower', 'Judges tower'], ['end', 'End course']];
+const DEFAULT_SAVE = {
+  v: 1, best: 0, coins: 0, runs: 0, buoysTotal: 0, cleanPasses: 0, bestPass: 0, bestEndless: 0, crashes: {}, history: [], ach: {},
+  own: {}, equip: { suit: 'ocean', skis: 'carbon', helmet: 'white', boat: 'classic' },
+  custom: { kmh: 40, L: 18.25, fixed: false },
+  settings: { fov: 100, lens: 0.45, camDist: 1, sens: 0.5, cam: 'chase', motion: true, quality: 'high', hud: 'full', invert: false, difficulty: 'standard', controls: 'stick', music: 0.7, sfx: 1, vib: true, muted: true, tut: false },
+};
+let SAVE;
+function deepMerge(a, b) { for (const k in b) { if (b[k] && typeof b[k] === 'object' && !Array.isArray(b[k]) && a[k] && typeof a[k] === 'object') deepMerge(a[k], b[k]); else a[k] = b[k]; } return a; }
+function loadSave() {
+  let raw = null; try { raw = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
+  SAVE = deepMerge(structuredClone(DEFAULT_SAVE), raw || {});
+  if (!raw && matchMedia('(pointer: coarse)').matches) SAVE.settings.quality = 'med';
+  if (!CAMS.some(c => c[0] === SAVE.settings.cam)) SAVE.settings.cam = 'chase';
+  if (!DIFFICULTY[SAVE.settings.difficulty]) SAVE.settings.difficulty = 'standard';
+}
+function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(SAVE)); } catch (e) {} }
+function vib(ms) { if (!SAVE.settings.vib) return; try { if (APP && APP.vibrate) APP.vibrate(ms); else if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
+
+// ---------------------------------------------------------------- equipment (looks only – bought with coins)
+const ITEMS = {
+  skis: { carbon: { n: 'Carbon', cost: 0 }, race: { n: 'Race Red', cost: 0 }, arctic: { n: 'Arctic', cost: 150 }, volt: { n: 'Volt', cost: 300 }, gold: { n: 'Gold Pro', ach: 'endless' } },
+  suit: { ocean: { n: 'Ocean', cost: 0 }, graphite: { n: 'Graphite', cost: 0 }, ember: { n: 'Ember', cost: 150 }, lime: { n: 'Lime', cost: 250 }, royal: { n: 'Royal', cost: 400 }, arctic: { n: 'Arctic', ach: 'super' } },
+  helmet: { white: { n: 'White', cost: 0 }, black: { n: 'Matte Black', cost: 0 }, orange: { n: 'Orange', cost: 120 }, blue: { n: 'Blue', cost: 200 }, chrome: { n: 'Chrome', ach: 'super' } },
+  boat: { classic: { n: 'Classic', cost: 0 }, racer: { n: 'Racer', cost: 300 }, sky: { n: 'Sky', cost: 250 }, camo: { n: 'Camo', cost: 450 }, golden: { n: 'Golden', cost: 800 }, stealth: { n: 'Stealth', ach: 'endless' } },
+};
+const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Reach the Superhuman zone', endless: 'Reach Endless', b100: '100 buoys in total' };
+const owns = (cat, id) => { const it = ITEMS[cat][id]; return it.cost === 0 || SAVE.own[cat + ':' + id] || (it.ach && SAVE.ach[it.ach]); };
+const lookFromSave = () => ({ ...SAVE.equip, skin: 1 });
+
+// ---------------------------------------------------------------- renderer + world
+let renderer, world, lens, camera;
+let sim = null, run = null, pilot = null;
+let state = 'menu';            // menu | play | between | over | result | replay | paused | countdown
+let recording = [], recEvents = [];
+let replay = null, lastT = 0, acc = 0, simSpeed = 1;
+const camState = { blend: 1, fromPos: new THREE.Vector3(), fromQuat: new THREE.Quaternion(), fromFov: 100, fromK: 0, fwd: new THREE.Vector3(1, 0, 0), quat: new THREE.Quaternion(), pos: new THREE.Vector3(), under: false, mode: null };
+
+function initRenderer() {
+  renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.9;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  $('#stage').appendChild(renderer.domElement);
+  camera = new THREE.PerspectiveCamera(SAVE.settings.fov, 1, 0.04, 12000);
+  lens = new Lens(renderer);
+  onResize(); window.addEventListener('resize', onResize);
+}
+function pixelRatio() { const q = SAVE.settings.quality; return Math.min(window.devicePixelRatio || 1, q === 'high' ? 1.75 : q === 'med' ? 1.25 : 0.85); }
+function onResize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setPixelRatio(1); renderer.setSize(w, h);
+  lens.setSize(w, h, pixelRatio());
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  $('#rotate').style.display = (h > w && matchMedia('(pointer: coarse)').matches) ? 'flex' : 'none';
+}
+let worldKey = '';
+function buildWorld(env) {
+  const key = `${env}|${SAVE.settings.quality}`;
+  if (world && worldKey === key) return;
+  if (world) world.scene.traverse(o => { o.geometry?.dispose?.(); });
+  world = new World(renderer, { quality: SAVE.settings.quality, env, look: lookFromSave() });
+  world.paintBoat(SAVE.equip.boat);
+  worldKey = key;
+}
+
+// ---------------------------------------------------------------- input
+const keys = {}; const joy = { x: 0, y: 0, id: null, ox: 0, oy: 0 }; const zones = new Map();
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+  audio.unlock();
+  if (e.code === 'Escape' || e.code === 'KeyP') togglePause();
+  if (e.code === 'KeyC' && (state === 'play' || state === 'replay' || state === 'between')) cycleCam();
+  if (e.code === 'KeyH' && state === 'play') { const m = ['full', 'minimal', 'immersive']; SAVE.settings.hud = m[(m.indexOf(SAVE.settings.hud) + 1) % 3]; persist(); toast(`HUD: ${SAVE.settings.hud}`); }
+  if (e.code === 'KeyR' && state === 'result') playAgain();
+  if (e.code === 'KeyV' && state === 'result') startReplay();
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; joy.id = null; joy.x = joy.y = 0; zones.clear(); if (state === 'play') togglePause(true); });
+function setupTouch() {
+  const pad = $('#joy'), knob = $('#knob'), zone = $('#touchzone');
+  zone.addEventListener('pointerdown', e => {
+    audio.unlock();
+    if (SAVE.settings.controls === 'zones') { zones.set(e.pointerId, e.clientX < window.innerWidth / 2 ? -1 : 1); zone.setPointerCapture(e.pointerId); return; }
+    if (joy.id != null) return;
+    joy.id = e.pointerId; joy.ox = e.clientX; joy.oy = e.clientY;
+    pad.style.left = (e.clientX - 60) + 'px'; pad.style.top = (e.clientY - 60) + 'px'; pad.classList.add('on');
+    zone.setPointerCapture(e.pointerId);
+  });
+  zone.addEventListener('pointermove', e => {
+    if (e.pointerId !== joy.id) return;
+    const dx = e.clientX - joy.ox, dy = e.clientY - joy.oy, L = Math.min(55, Math.hypot(dx, dy)), a = Math.atan2(dy, dx);
+    joy.x = Math.cos(a) * L / 55; joy.y = Math.sin(a) * L / 55;
+    knob.style.transform = `translate(${Math.cos(a) * L}px, ${Math.sin(a) * L}px)`;
+  });
+  const end = e => { zones.delete(e.pointerId); if (e.pointerId !== joy.id) return; joy.id = null; joy.x = joy.y = 0; knob.style.transform = ''; pad.classList.remove('on'); };
+  zone.addEventListener('pointerup', end); zone.addEventListener('pointercancel', end);
+}
+function readInput() {
+  let steer = 0, pitch = 0;
+  if (keys.KeyA || keys.ArrowLeft) steer -= 1; if (keys.KeyD || keys.ArrowRight) steer += 1;
+  if (keys.KeyW || keys.ArrowUp) pitch += 1; if (keys.KeyS || keys.ArrowDown) pitch -= 1;
+  if (joy.id != null) { steer += Math.abs(joy.x) < 0.12 ? 0 : joy.x * 1.25; pitch += -joy.y; }
+  for (const v of zones.values()) steer += v;
+  const gps = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const g of gps) { if (!g) continue; const ax = g.axes[0] || 0, ay = g.axes[1] || 0; if (Math.abs(ax) > 0.15) steer += ax; if (Math.abs(ay) > 0.15) pitch += -ay; }
+  return { steer: clamp(steer, -1, 1), pitch: clamp(pitch, -1, 1) * (SAVE.settings.invert ? -1 : 1) };
+}
+
+// ---------------------------------------------------------------- audio: menu music + ski hiss (starts muted, like the 2D game)
+const audio = {
+  ac: null, master: null, hiss: null, mode: 'menu', fadeT: 0,
+  get music() { return $('#music'); },
+  unlock() {
+    if (!this.ac) {
+      try { this.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+      const ac = this.ac; this.master = ac.createGain(); this.master.gain.value = SAVE.settings.muted ? 0 : 1; this.master.connect(ac.destination);
+      const out = ac.createGain(); out.gain.value = 0; out.connect(this.master);
+      const nb = ac.createBuffer(2, ac.sampleRate * 4, ac.sampleRate);
+      for (let ch = 0; ch < 2; ch++) { const d = nb.getChannelData(ch); let b0 = 0, b1 = 0; for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; b0 = 0.97 * b0 + 0.03 * w; b1 = 0.6 * b1 + 0.4 * w; d[i] = b0 * 3 + b1 * 0.35; }
+        const f = ac.sampleRate * 0.05; for (let i = 0; i < f; i++) { const m = i / f; d[i] *= m; d[d.length - 1 - i] *= m; } }
+      const src = ac.createBufferSource(); src.buffer = nb; src.loop = true;
+      const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 350;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400;
+      const g = ac.createGain(); g.gain.value = 0;
+      src.connect(hp); hp.connect(lp); lp.connect(g); g.connect(out); src.start();
+      this.hiss = { out, g, lp }; this.set(this.mode);
+    }
+    if (this.ac.state !== 'running') this.ac.resume().catch(() => {});
+    if (this.mode === 'menu' && this.music.paused) this.set('menu');
+  },
+  set(mode) {
+    this.mode = mode; const M = this.music; M.muted = SAVE.settings.muted;
+    clearInterval(this.fadeT);
+    const to = mode === 'menu' ? SAVE.settings.music : 0;
+    if (to > 0) { const p = M.play(); if (p) p.catch(() => {}); }
+    this.fadeT = setInterval(() => { const v = M.volume + (to > M.volume ? 0.05 : -0.05); if (Math.abs(to - M.volume) <= 0.05) { M.volume = to; clearInterval(this.fadeT); if (to === 0) M.pause(); } else M.volume = clamp(v, 0, 1); }, 40);
+    if (this.hiss) this.hiss.out.gain.setTargetAtTime(mode === 'game' ? SAVE.settings.sfx : 0, this.ac.currentTime, 0.25);
+  },
+  tick(snap) {
+    if (!this.hiss || this.mode !== 'game' || !snap) return;
+    const c = clamp(Math.abs(snap.roll) * 1.2 + snap.speed / (40 * snap.K), 0, 1), on = snap.phase === 'ski' || snap.phase === 'cooldown';
+    this.hiss.g.gain.setTargetAtTime(on ? 0.06 + c * 0.3 : 0, this.ac.currentTime, 0.2);
+    this.hiss.lp.frequency.setTargetAtTime(800 + c * 1500, this.ac.currentTime, 0.2);
+  },
+  mute(m) { SAVE.settings.muted = m; persist(); this.music.muted = m; if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 1, this.ac.currentTime, 0.05); if (!m) this.set(this.mode); updateMuteBtn(); },
+};
+function updateMuteBtn() { const b = $('#muteBtn'); b.textContent = SAVE.settings.muted ? '🔇' : '🔊'; b.setAttribute('aria-label', SAVE.settings.muted ? 'Turn sound on' : 'Turn sound off'); }
+
+// ---------------------------------------------------------------- runs and passes
+// run.mode: main (ranked, the 2D game rules) | custom (own speed/rope) | practice (any pass, retry) | demo (menu background)
+function levelOf(r, i) {
+  if (r.mode === 'custom') return customLevel(r.custom, i);
+  return mainLevel(i);
+}
+function newRun(mode, opts = {}) {
+  run = { mode, level: opts.level || 0, score: 0, buoys: 0, passBuoys0: 0, snapScore: 0, snapBuoys: 0, continued: false, custom: opts.custom || null, env: opts.env || pickEnv(), watch: !!opts.watch };
+  buildWorld(run.env);
+  world.setLook(lookFromSave());
+  startPass();
+}
+const pickEnv = () => ['morning', 'midday', 'sunset', 'overcast'][Math.floor(Math.random() * 4)];
+function startPass(off = 0) {
+  const lv = levelOf(run, run.level);
+  run.lv = lv;
+  const diff = run.mode === 'demo' ? 'standard' : SAVE.settings.difficulty;
+  sim = new SlalomSim({ kmh: lv.kmh, L: lv.L, endless: lv.endless, difficulty: diff, off });
+  pilot = run.mode === 'demo' || run.watch ? makeAutopilot({ wobble: run.mode === 'demo' ? 0.1 : 0 }) : null;
+  run.snapScore = run.score; run.snapBuoys = run.buoys; run.passDone = 0;
+  recording = []; recEvents = []; replay = null; acc = 0; simSpeed = 1;
+  world.reset(); lens.clearDrops(); camState.mode = null; camState.fwd.set(1, 0, 0);
+  lens.mat.uniforms.uUnder.value = 0; lens.mat.uniforms.uFlash.value = 0;
+  if (run.mode === 'demo') { state = 'menu'; return; }
+  state = 'play'; showScreen(null); hud(true);
+  audio.set('game');
+  updateHudStatic();
+  document.body.classList.toggle('super', !!lv.superhuman);
+  if (lv.endless) banner('ENDLESS', 'No exit gate · ski until you miss');
+  else if (run.mode === 'main' && run.level === RULES.SUPER_FROM) banner('SUPERHUMAN ZONE', `${lv.kmh} km/h · ${lv.L} m rope`);
+  else banner(`PASS ${run.level + 1}`, `${lv.kmh} km/h · ${lv.L} m rope`);
+  if (!SAVE.settings.tut && run.mode !== 'demo') { toast('Hold LEFT/RIGHT to swing out · round each red buoy on the outside · through the orange gates'); }
+}
+function hud(on) { $('#hud').classList.toggle('hidden', !on); $('#touch').classList.toggle('hidden', !on || !isTouch()); }
+const isTouch = () => matchMedia('(pointer: coarse)').matches;
+
+function processEvents(evts, live) {
+  for (const e of evts) {
+    switch (e.type) {
+      case 'wake': camState.shake = 0; if (Math.random() < 0.5) lens.addDrops(1 + Math.floor(Math.random() * 3)); break;
+      case 'gate': if (live && run.mode !== 'demo') hudMsg('GATE ✓', 'cyan'); break;
+      case 'buoy': {
+        if (!live) break;
+        if (run.mode !== 'demo') { run.score += RULES.BUOY_POINTS * (run.level + 1); run.buoys++; run.passDone++; hudMsg(`BUOY ${e.n} ✓`, 'green'); vib(15); updateHudStatic(); }
+        world.spray.burst(sim.s.x, sim.s.z, 3);
+        break;
+      }
+      case 'set': if (live && run.mode !== 'demo') { run.snapScore = run.score; run.snapBuoys = run.buoys; hudMsg('NEXT SET', 'cyan'); } break;
+      case 'clean': if (live) onClean(); break;
+      case 'fail': if (live) onFail(e); break;
+      case 'crash': if (live) { lens.addDrops(14, 1.4); simSpeed = 0.35; } break;
+      case 'splash': world.spray.burst(e.x, e.z, Math.min(18, e.s)); world.addRipple(e.x, e.z, e.s); if (Math.hypot(camera.position.x - e.x, camera.position.z - e.z) < 6) lens.addDrops(12, 1.6); break;
+    }
+  }
+}
+function onClean() {
+  if (run.mode === 'demo') return;
+  state = 'between';
+  const bonus = RULES.PASS_POINTS * (run.level + 1);
+  run.score += bonus; vib(40); world.cheer = 1;
+  SAVE.cleanPasses++; give('clean'); if (run.lv.L <= 10.75 && run.mode === 'main') give('shortline');
+  if (run.mode === 'main') SAVE.bestPass = Math.max(SAVE.bestPass, run.level + 1);
+  persist();
+  const nx = levelOf(run, run.level + 1);
+  const sub = run.mode === 'main' && run.level + 1 === RULES.SUPER_FROM ? `Superhuman zone next: ${nx.kmh} km/h` : run.mode === 'main' && run.level + 1 === RULES.ENDLESS_FROM ? `Endless next: ${nx.kmh} km/h · no exit gate` : `Next: ${nx.kmh} km/h · ${nx.L} m rope`;
+  banner(`6/6 CLEAN PASS  +${num(bonus)}`, run.mode === 'practice' ? 'Practice: same pass again' : sub);
+  updateHudStatic();
+  const id = sim;
+  setTimeout(() => { if (sim !== id || state !== 'between') return; fade(() => { if (run.mode !== 'practice') run.level++; startPass(); }); }, 1900);
+}
+function onFail(e) {
+  if (run.mode === 'demo') return;
+  state = 'over'; vib(180); world.cheer = 0;
+  if (sim.crash && sim.crash.type !== 'let_go') { SAVE.crashes[sim.crash.type] = (SAVE.crashes[sim.crash.type] || 0) + 1; }
+  hudMsg(e.title.toUpperCase(), 'red');
+  const id = sim;
+  setTimeout(() => {
+    if (sim !== id || state !== 'over') return;
+    hud(false);
+    if (run.mode === 'practice') return showResult(e, true);
+    if (run.mode === 'main' && !run.continued) return offerContinue(e);
+    showResult(e);
+  }, sim.crash && sim.crash.type !== 'let_go' ? 2300 : 1500);
+}
+// one chance per run: restart this set from the entry gate (a rewarded ad in the Play Store version)
+function offerContinue(e) {
+  state = 'result'; audio.set('menu');
+  let n = 5;
+  panelIn('#result', `<div class="panel small"><div class="r-cat">${e.title}</div><h2>Continue?</h2><p class="note">One chance per run: restart this set from the entry gate.</p>
+    <div class="btns col"><button class="primary" id="cWatch">▶ Watch ad to continue <b id="cN">5</b></button><button id="cNo">No thanks</button></div></div>`);
+  const t = setInterval(() => { n--; const el = $('#cN'); if (!el) { clearInterval(t); return; } el.textContent = n; if (n <= 0) { clearInterval(t); showResult(e); } }, 1000);
+  $('#cNo').onclick = () => { clearInterval(t); showResult(e); };
+  $('#cWatch').onclick = () => { clearInterval(t); playAd(() => continueRun()); };
+}
+function playAd(done) {
+  showScreen('#ad'); let n = 5; $('#adT').textContent = `Reward in ${n}`;
+  const t = setInterval(() => { n--; $('#adT').textContent = n > 0 ? `Reward in ${n}` : 'Done'; if (n <= 0) { clearInterval(t); showScreen(null); done(); } }, 1000);
+}
+function continueRun() {
+  run.continued = true; run.score = run.snapScore; run.buoys = run.snapBuoys;
+  const off = sim.off;
+  startPass(off);
+  state = 'countdown'; let n = 3;
+  const step = () => { if (state !== 'countdown') return; banner(n > 0 ? String(n) : 'GO!', 'Restarting from the entry gate'); if (n <= 0) { state = 'play'; return; } n--; setTimeout(step, 800); };
+  step();
+}
+function give(id) { if (!SAVE.ach[id]) { SAVE.ach[id] = Date.now(); toast(`🏅 ${ACH[id]}`); } }
+function commitRun() {
+  if (run.committed) return; run.committed = true;
+  SAVE.runs++;
+  if (run.mode !== 'main') { persist(); return; }
+  SAVE.coins += run.buoys; SAVE.buoysTotal += run.buoys;
+  if (run.buoys) give('first');
+  if (SAVE.buoysTotal >= 100) give('b100');
+  if (run.level >= RULES.SUPER_FROM) give('super');
+  if (run.level >= RULES.ENDLESS_FROM) { give('endless'); SAVE.bestEndless = Math.max(SAVE.bestEndless, sim.done); }
+  run.newBest = run.score > SAVE.best; if (run.newBest) SAVE.best = run.score;
+  SAVE.history.unshift({ t: Date.now(), score: run.score, pass: run.level + 1, kmh: run.lv.kmh, L: run.lv.L, buoys: sim.done, cont: run.continued, why: sim.fail?.title || '' });
+  SAVE.history.length = Math.min(SAVE.history.length, 30);
+  persist();
+}
+function showResult(e, practice) {
+  commitRun();
+  state = 'result'; audio.set('menu'); hud(false);
+  const lv = run.lv, crash = sim.crash && sim.crash.type !== 'let_go' ? CRASHES[sim.crash.type] : null;
+  const detail = `Pass ${run.level + 1}: ${sim.done} ${sim.done === 1 ? 'buoy' : 'buoys'} at ${lv.kmh} km/h, ${lv.L} m rope`;
+  const tag = run.mode === 'custom' ? '<div class="r-cat">Custom game · not ranked</div>' : run.mode === 'practice' ? '<div class="r-cat">Practice · not ranked</div>' : '';
+  const scoreBlock = run.mode === 'main' ? `<h1 class="r-dist">${num(run.score)}</h1><div class="r-sub">${run.newBest ? '<span class="r-pb">NEW BEST!</span>' : 'Best: ' + num(SAVE.best)}${run.continued ? ' · used a continue' : ''}</div><div class="chips"><span class="chip gold">+${run.buoys} coins</span><span class="chip dim">${num(SAVE.coins)} coins</span></div>` : run.mode === 'custom' ? `<h1 class="r-dist">${num(run.score)}</h1>` : '';
+  panelIn('#result', `<div class="panel result-panel">${tag}<div class="r-cat">${crash ? 'Fall' : 'Run over'}</div><h1 class="r-crash">${e.title}</h1>
+    <p class="r-why">${e.why || ''}</p>${crash ? `<p class="r-sub"><b>Fix:</b> ${crash.fix}</p>` : ''}<p class="r-sub">${detail}</p>${scoreBlock}
+    <div class="btns"><button class="primary" id="rNext">${practice ? 'Try again' : 'Play again'} <kbd>R</kbd></button><button id="rReplay">Replay <kbd>V</kbd></button><button id="rMenu">Menu</button></div></div>`);
+  $('#rNext').onclick = playAgain; $('#rReplay').onclick = () => startReplay(); $('#rMenu').onclick = toMenu;
+}
+function playAgain() {
+  if (!run) return;
+  if (run.mode === 'practice') { run.score = 0; startPass(); return; }
+  newRun(run.mode, { custom: run.custom, env: run.env });
+}
+
+// ---------------------------------------------------------------- camera
+function cycleCam() {
+  if (state === 'replay' && replay) { const i = CAMS.findIndex(c => c[0] === replay.cam); replay.cam = CAMS[(i + 1) % CAMS.length][0]; const b = $('#rpCam'); if (b) b.textContent = '🎥 ' + CAMS.find(c => c[0] === replay.cam)[1]; return; }
+  const i = CAMS.findIndex(c => c[0] === SAVE.settings.cam);
+  SAVE.settings.cam = CAMS[(i + 1) % CAMS.length][0]; persist();
+  toast(`Camera: ${CAMS.find(c => c[0] === SAVE.settings.cam)[1]}`);
+}
+const _V = () => new THREE.Vector3();
+function cameraFromSnapshot(snap, mode, dt, fixed) {
+  if (camState.mode && camState.mode !== mode) { camState.fromPos.copy(camera.position); camState.fromQuat.copy(camera.quaternion); camState.fromFov = camera.fov; camState.fromK = lens.mat.uniforms.uK.value; camState.blend = 0; }
+  const st = SAVE.settings, CD = st.camDist || 1, P = snap.pts, K = snap.K || 1;
+  const head = _V().set(...P[0]), chest = _V().set(...P[1]);
+  const up = _V().subVectors(head, chest).normalize();
+  const crashing = snap.phase === 'crash' || snap.phase === 'done';
+  let fwdT = _V().set(Math.cos(snap.yaw * 0.6), 0, Math.sin(snap.yaw * 0.6));
+  if (crashing) fwdT = camState.fwd.clone();
+  camState.fwd.lerp(fwdT, Math.min(1, dt * 5)).normalize();
+  const right = _V().crossVectors(camState.fwd, up).normalize(), fwdO = _V().crossVectors(up, right).normalize();
+  let fov = st.fov, k = st.lens;
+  if (mode === 'helmet') {
+    // action cam on the helmet, looking down the course (toward the boat) – the neck keeps it level-ish
+    const pos = head.clone().addScaledVector(up, 0.03).addScaledVector(fwdO, 0.18);
+    const toBoat = Math.atan2(-snap.z, Math.max(3, snap.boatX - snap.x)), look = lerp(snap.yaw, toBoat, 0.45);
+    const dirS = _V().set(Math.cos(look) * Math.cos(14 * D2R), -Math.sin(14 * D2R), Math.sin(look) * Math.cos(14 * D2R)).normalize();
+    const dF = dirS.lerp(fwdO.clone().multiplyScalar(Math.cos(-0.17)).addScaledVector(up, Math.sin(-0.17)), crashing ? 1 : st.sens * 0.5).normalize();
+    let uF = _V().set(0, 1, 0).lerp(up, crashing ? 1 : st.sens).normalize();
+    if (!crashing) { const rgt = _V().crossVectors(dF, _Y).normalize(), lvl = _V().crossVectors(rgt, dF).normalize(), ang = Math.atan2(uF.dot(rgt), uF.dot(lvl)), lim = 12 * D2R; if (Math.abs(ang) > lim) { const c = Math.sign(ang) * lim; uF = lvl.multiplyScalar(Math.cos(c)).addScaledVector(rgt, Math.sin(c)); } }
+    _m.lookAt(_V(), dF, uF); _q.setFromRotationMatrix(_m);
+    const kp = camState.mode === mode ? Math.min(1, dt * (crashing ? 4 : 14)) : 1, kq = camState.mode === mode ? Math.min(1, dt * (crashing ? 4 : 9)) : 1;
+    camState.pos.lerp(pos, kp); camState.quat.slerp(_q, kq);
+    camera.position.copy(camState.pos); camera.quaternion.copy(camState.quat);
+    world.skier.setFirstPerson(true);
+  } else {
+    world.skier.setFirstPerson(false); k = 0;
+    const tgt = _V().set(snap.x, Math.max(0.8, snap.y + 0.9), snap.z);
+    let pos;
+    const cx = snap.x - snap.off; // course coordinates
+    if (mode === 'chase') { const a = snap.yaw * 0.35; pos = tgt.clone().add(_V().set(-Math.cos(a) * 8.5 * CD, 3.1 * CD, -Math.sin(a) * 8.5 * CD)); tgt.x += 6; fov = 60; }
+    else if (mode === 'side') { pos = _V().set(snap.x - 3, 2.6, snap.z - 17 * CD); fov = 55; tgt.z = snap.z * 0.6; }
+    else if (mode === 'drone') { pos = _V().set(snap.x - 24 * CD, 30 * CD, snap.z * 0.3 + 6 * CD); fov = 52; tgt.set(lerp(snap.x, snap.boatX, 0.35), 0, snap.z * 0.5); }
+    else if (mode === 'boat') { pos = _V().set(snap.boatX - 2.6, 2.1, 0); fov = 62; tgt.y = 0.9; }
+    else if (mode === 'tower') { pos = _V().set(snap.off + RULES.BUOY_X[2] + 20, 9.5, LAKE.zMin + 1.5); fov = clamp(1500 / Math.max(10, pos.distanceTo(tgt)), 16, 55); }
+    else if (mode === 'end') { const ex = snap.off + (cx < RULES.EXIT + 10 ? RULES.EXIT + 26 : cx + 30); pos = _V().set(ex, 4.5, 0); fov = clamp(1800 / Math.max(10, pos.distanceTo(tgt)), 12, 60); }
+    else if (mode === 'cine') { const a = performance.now() * 0.00008; pos = tgt.clone().add(_V().set(Math.cos(a) * 16 - 6, 4.5, Math.sin(a) * 16)); fov = 45; }
+    else { pos = tgt.clone().add(_V().set(-8, 3, 0)); fov = 60; }
+    if (pos.y < 0.3) pos.y = 0.3;
+    if (camState.mode !== mode) camState.pos.copy(pos);
+    camState.pos.lerp(pos, fixed ? 1 : Math.min(1, dt * 5 * Math.sqrt(K)));
+    camera.position.copy(camState.pos); camera.lookAt(tgt);
+  }
+  camState.mode = mode;
+  if (camState.blend < 1) {
+    camState.blend = Math.min(1, camState.blend + dt / 0.7);
+    const e = camState.blend * camState.blend * (3 - 2 * camState.blend);
+    camera.position.lerpVectors(camState.fromPos, camera.position, e);
+    camera.quaternion.slerpQuaternions(camState.fromQuat, camera.quaternion.clone(), e);
+    fov = lerp(camState.fromFov, fov, e); k = lerp(camState.fromK, k, e);
+  }
+  if (camera.position.y < 0.25 && !(mode === 'helmet' && crashing)) camera.position.y = 0.25;
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  lens.mat.uniforms.uK.value = k;
+  const under = camera.position.y < -0.02;
+  lens.mat.uniforms.uUnder.value = lerp(lens.mat.uniforms.uUnder.value, under ? 1 : 0, Math.min(1, dt * 10));
+  if (camState.under && !under) lens.addDrops(40, 1.5);
+  camState.under = under;
+  const fp = mode === 'helmet';
+  lens.mat.uniforms.uDropsOn.value = st.motion && fp ? 1 : 0;
+  lens.mat.uniforms.uVig.value = fp ? 0.6 : 0.25;
+  lens.mat.uniforms.uCA.value = st.motion && fp ? 0.005 : 0;
+}
+function menuCam(snap) {
+  if (snap.phase === 'crash') return 'side';
+  const cx = snap.x - snap.off, c = Math.floor(performance.now() / 9000) % 4;
+  if (cx < -20) return 'cine';
+  return ['chase', 'drone', 'tower', 'side'][c];
+}
+
+// ---------------------------------------------------------------- main loop
+function frame(t) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (t - lastT) / 1000 || 0.016); lastT = t;
+  if (!world) return;
+  if (state === 'replay') stepReplay(dt);
+  else if (state !== 'paused') stepLive(dt);
+  lens.mat.uniforms.uTime.value = t / 1000;
+  lens.update(dt);
+  lens.render(world.scene, camera);
+  if (state === 'play' || state === 'between' || state === 'countdown' || state === 'over') updateHud();
+}
+function stepLive(dt) {
+  if (!sim) return;
+  const frozen = state === 'countdown';
+  const slow = sim.phase === 'crash' ? Math.max(0.3, sim.slowmo) : 1;
+  simSpeed = lerp(simSpeed, slow, Math.min(1, dt * 3));
+  if (!frozen) acc += dt * simSpeed;
+  const h = 1 / 120; let n = 0;
+  while (acc >= h && n < 14) {
+    acc -= h; n++;
+    let inp = { steer: 0, pitch: 0 };
+    if (pilot) inp = pilot(sim); else if (state === 'play' || state === 'between') inp = readInput();
+    if (sim.phase !== 'done') sim.step(h, inp);
+    if ((recording.length === 0 || sim.t - recording[recording.length - 1].t >= 1 / 60) && sim.phase !== 'done' && recording.length < 12000) recording.push(sim.snapshot());
+  }
+  const ev = sim.events.splice(0);
+  for (const e of ev) recEvents.push(e);
+  processEvents(ev, true);
+  const snap = recording[recording.length - 1] || sim.snapshot();
+  world.update(snap, dt, camera);
+  const mode = state === 'menu' ? menuCam(snap) : SAVE.settings.cam;
+  cameraFromSnapshot(snap, mode, dt, false);
+  audio.tick(snap);
+  // demo loop behind the menu
+  if (state === 'menu' && run && run.mode === 'demo' && (sim.phase === 'done' || sim.t > 60)) { run.level = Math.floor(Math.random() * 5); startPass(); }
+}
+
+// ---------------------------------------------------------------- replay
+function startReplay() {
+  if (!recording.length) return;
+  const t0 = recording[0].t, t1 = recording[recording.length - 1].t;
+  replay = { t: Math.max(t0, t1 - 12), t0, t1, speed: 1, cam: SAVE.settings.cam === 'helmet' ? 'chase' : SAVE.settings.cam, playing: true };
+  state = 'replay'; showScreen('#replay');
+  const r = $('#replay');
+  r.innerHTML = `<div class="rp-bar" id="rpBar"><button id="rpPlay">❚❚</button><input id="rpSeek" type="range" min="0" max="1000" value="0"><button id="rpSpeed">1×</button><button id="rpCam">🎥 ${CAMS.find(c => c[0] === replay.cam)[1]}</button><button id="rpX" class="primary">✕</button></div>`;
+  const bar = $('#rpBar'); let hideT;
+  const wake = () => { bar.classList.remove('faded'); clearTimeout(hideT); hideT = setTimeout(() => bar.classList.add('faded'), 2500); };
+  r.onpointerdown = wake; bar.onpointermove = wake; wake();
+  $('#rpPlay').onclick = () => { replay.playing = !replay.playing; $('#rpPlay').textContent = replay.playing ? '❚❚' : '▶'; };
+  $('#rpSeek').oninput = e => { replay.t = replay.t0 + (replay.t1 - replay.t0) * e.target.value / 1000; };
+  const speeds = [1, 0.5, 0.25];
+  $('#rpSpeed').onclick = () => { replay.speed = speeds[(speeds.indexOf(replay.speed) + 1) % 3]; $('#rpSpeed').textContent = replay.speed + '×'; };
+  $('#rpCam').onclick = cycleCam; $('#rpX').onclick = endReplay;
+}
+function endReplay() { replay = null; state = 'result'; showScreen('#result'); }
+function stepReplay(dt) {
+  const R = replay; if (!R) return;
+  if (R.playing) R.t += dt * R.speed;
+  if (R.t > R.t1) { R.t = R.t1; R.playing = false; const pb = $('#rpPlay'); if (pb) pb.textContent = '▶'; }
+  const i = binarySearch(recording, R.t), a = recording[i], b = recording[Math.min(i + 1, recording.length - 1)];
+  const snap = lerpSnap(a, b, b.t > a.t ? clamp((R.t - a.t) / (b.t - a.t), 0, 1) : 0);
+  world.update(snap, dt * R.speed, camera);
+  cameraFromSnapshot(snap, R.cam, dt, false);
+  const s = $('#rpSeek'); if (s && R.playing) s.value = ((R.t - R.t0) / Math.max(0.01, R.t1 - R.t0) * 1000) | 0;
+}
+function binarySearch(arr, t) { let lo = 0, hi = arr.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (arr[m].t <= t) lo = m; else hi = m - 1; } return lo; }
+function lerpSnap(a, b, k) {
+  if (k <= 0 || a === b) return a;
+  const o = { ...a };
+  for (const f of ['boatX', 'tension', 'yaw', 'pitch', 'roll', 'speed', 'x', 'y', 'z', 'stab']) o[f] = lerp(a[f], b[f], k);
+  o.pts = a.pts.map((p, i) => [lerp(p[0], b.pts[i][0], k), lerp(p[1], b.pts[i][1], k), lerp(p[2], b.pts[i][2], k)]);
+  if (a.rope && b.rope) o.rope = a.rope.map((p, i) => [lerp(p[0], b.rope[i][0], k), lerp(p[1], b.rope[i][1], k), lerp(p[2], b.rope[i][2], k)]);
+  return o;
+}
+
+// ---------------------------------------------------------------- HUD
+function updateHudStatic() {
+  if (!run || !run.lv) return;
+  const lv = run.lv;
+  $('#hudMode').textContent = run.mode === 'main' ? (lv.endless ? 'ENDLESS' : lv.superhuman ? 'SUPERHUMAN' : `PASS ${run.level + 1}`) : run.mode === 'custom' ? 'CUSTOM · NOT RANKED' : run.watch ? 'AUTOPILOT' : `PRACTICE · PASS ${run.level + 1}`;
+  $('#hudSetup').textContent = `${lv.kmh} km/h · ${lv.L} m rope · ${DIFF_NAMES[SAVE.settings.difficulty]}`;
+  $('#hudRight').innerHTML = run.mode === 'practice' ? `<b>${sim ? sim.done : 0}</b><span>buoys</span>` : `<b>${num(run.score)}</b><span>${run.mode === 'main' ? 'best ' + num(Math.max(SAVE.best, run.score)) : 'score'}</span>`;
+}
+const DIFF_NAMES = { assisted: 'Assisted', standard: 'Standard', pro: 'Pro' };
+let msgTimer = 0;
+function hudMsg(text, col) { const m = $('#hudMsg'); m.textContent = text; m.className = 'show ' + col; clearTimeout(msgTimer); msgTimer = setTimeout(() => m.className = '', 1300); }
+function toast(text) { const t = $('#toast'); t.textContent = text; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3400); }
+function banner(a, b) { const e = $('#banner'); e.innerHTML = `${a}<small>${b || ''}</small>`; e.classList.add('show'); clearTimeout(e._h); e._h = setTimeout(() => e.classList.remove('show'), 1800); }
+function fade(mid) { const f = $('#fade'); f.classList.add('on'); setTimeout(() => { mid(); setTimeout(() => f.classList.remove('on'), 60); }, 260); }
+function updateHud() {
+  if (!sim) return;
+  const s = sim.s, mode = SAVE.settings.hud;
+  $('#hud').dataset.mode = mode;
+  const sp = (sim.rag ? Math.hypot(...sim.rag.velocity(2, 1 / 120)) : Math.hypot(s.vx, s.vz)) * 3.6;
+  $('#hudSpeed').textContent = sp.toFixed(0);
+  // course strip: gate · 6 buoys · gate
+  const dots = $('#strip').children, st = sim.status;
+  for (let i = 0; i < 6; i++) { const d = dots[i + 1]; d.className = 'b ' + (buoySide(i) > 0 ? 'r ' : 'l ') + (st[i] === 1 ? 'ok' : st[i] === 2 ? 'miss' : sim.ev === i + 1 && sim.phase === 'ski' ? 'next' : ''); }
+  const gateOn = sim.gateX === sim.off; dots[0].className = 'g ' + (!gateOn ? 'off' : sim.ev > 0 ? 'ok' : sim.phase === 'ski' ? 'next' : '');
+  dots[7].className = 'g ' + (sim.endless ? 'off' : sim.result?.clean ? 'ok' : sim.ev === 7 ? 'next' : '');
+  // next target arrow
+  const arrow = $('#arrow');
+  if (sim.phase === 'ski' && sim.ev >= 1 && sim.ev <= 6 && mode !== 'immersive') { const side = buoySide(sim.ev - 1); arrow.textContent = side > 0 ? 'BUOY ' + sim.ev + ' ▶' : '◀ BUOY ' + sim.ev; arrow.className = side > 0 ? 'r' : 'l'; }
+  else if (sim.phase === 'ski' && (sim.ev === 0 || sim.ev === 7) && mode !== 'immersive') { arrow.textContent = sim.ev === 0 ? '▲ ENTRY GATE' : '▲ EXIT GATE'; arrow.className = 'c'; }
+  else arrow.className = 'hide';
+  // balance + load + stance
+  const stb = sim.stability, col = stb > 0.7 ? '#3ddc84' : stb > 0.4 ? '#ffc53d' : '#ff5a4f';
+  $('.stab').style.visibility = sim.phase === 'ski' || sim.phase === 'cooldown' ? '' : 'hidden';
+  $('#stabFill').style.width = (stb * 100).toFixed(0) + '%'; $('#stabFill').style.background = col; $('#stabDot').style.background = col;
+  const load = clamp(s.tension / (2600 * sim.K * sim.K), 0, 1);
+  $('#loadFill').style.height = (load * 100) + '%'; $('#loadFill').style.background = load > 0.85 ? '#ff5a4f' : load > 0.6 ? '#ffc53d' : '#5ad1ff';
+  $('#ropeT').textContent = (s.tension / 9.81).toFixed(0);
+  $('#stanceMark').style.left = (50 + clamp(s.stance, -1, 1) * 50) + '%';
+  $('#stanceMark').style.background = Math.abs(s.stance) > 0.65 ? '#ff5a4f' : Math.abs(s.stance) > 0.35 ? '#ffc53d' : '#fff';
+  // gate guide in assisted
+  const g = $('#guide');
+  if (SAVE.settings.difficulty === 'assisted' && sim.phase === 'ski' && (sim.ev === 0 || sim.ev === 7)) {
+    const ex = sim.eventX(sim.ev), tt = (ex - s.x) / Math.max(4, s.vx), zp = s.z + s.vz * Math.min(tt, 2);
+    g.style.display = ''; g.innerHTML = `On course for the gate: <b style="color:${Math.abs(zp) < RULES.GATE ? '#3ddc84' : '#ffc53d'}">${Math.abs(zp) < 0.3 ? 'centre' : zp > 0 ? zp.toFixed(1) + ' m right' : (-zp).toFixed(1) + ' m left'}</b>`;
+  } else g.style.display = 'none';
+}
+
+// ---------------------------------------------------------------- menus
+function showScreen(sel) { document.querySelectorAll('.screen').forEach(s => s.classList.add('hidden')); if (sel) $(sel).classList.remove('hidden'); }
+function panelIn(sel, html) { $(sel).innerHTML = html; showScreen(sel); }
+function toMenu() {
+  state = 'menu'; replay = null; hud(false); document.body.classList.remove('super');
+  run = { mode: 'demo', level: Math.floor(Math.random() * 4), score: 0, env: world ? worldKey.split('|')[0] : 'morning' };
+  buildWorld(run.env); world.setLook(lookFromSave());
+  startPass();
+  audio.set('menu');
+  renderMain(); showScreen('#menu');
+}
+function togglePause(force) {
+  if (state === 'play' || state === 'between') {
+    state = 'paused'; hud(false);
+    panelIn('#pause', `<div class="panel small"><h2>Paused</h2><p class="note">${run.lv.endless ? 'Endless · ' + sim.done + ' buoys' : `Pass ${run.level + 1} · ${sim.done}/6 buoys`}</p><div class="btns col"><button class="primary" id="pRes">Resume</button>${run.mode === 'practice' ? '<button id="pRet">Restart pass</button>' : ''}<button id="pSet">Settings</button><button id="pMenu">Quit to menu</button></div></div>`);
+    $('#pRes').onclick = () => togglePause(); if ($('#pRet')) $('#pRet').onclick = () => startPass();
+    $('#pSet').onclick = () => openSettings(true); $('#pMenu').onclick = () => { if (run.mode === 'main' && run.score) commitRun(); toMenu(); };
+    audio.set('off');
+  } else if (state === 'paused' && force !== true) { state = sim.phase === 'cooldown' ? 'between' : 'play'; showScreen(null); hud(true); lastT = performance.now(); audio.set('game'); }
+}
+function renderMain() {
+  const S = SAVE;
+  $('#menu').innerHTML = `<div class="brand"><div class="logo">BUOY<span>/</span>LINE</div><div class="tag">Waterski Slalom</div><div class="club">By Poti Lake Club</div></div>
+  <div class="menu-col">
+    ${[['play', 'Play', S.best ? 'Best ' + num(S.best) : 'The slalom ladder'], ['practice', 'Practice', 'Any pass · retry'], ['custom', 'Custom game', 'Your speed & rope'], ['equip', 'Equipment', num(S.coins) + ' coins'], ['records', 'Records', ''], ['how', 'How to play', ''], ['set', 'Settings', '']].map(([id, n, s]) => `<button class="mbtn" id="m_${id}"><b>${n}</b><span>${s}</span></button>`).join('')}
+  </div>
+  <div class="profile"><div class="lvl">${S.bestPass ? 'P' + S.bestPass : 'NEW'}</div><div><b>Melo</b><small>${S.cleanPasses} clean passes · ${num(S.buoysTotal)} buoys</small><div class="rules-mini">Entry gate → round all 6 red buoys on the outside → exit gate. Rope shortens, then Superhuman: +10 km/h a pass. At 108 km/h: Endless.</div></div></div>
+  <div class="hint-keys">← → or A/D swing · ↑/↓ balance · C camera · H HUD · Esc pause</div>`;
+  $('#m_play').onclick = () => { if (!SAVE.settings.tut) return openHow(true); newRun('main'); };
+  $('#m_practice').onclick = openPractice; $('#m_custom').onclick = openCustom; $('#m_equip').onclick = openEquip;
+  $('#m_records').onclick = openRecords; $('#m_how').onclick = () => openHow(false); $('#m_set').onclick = () => openSettings(false);
+}
+function panel(title, body, back = toMenuPanel) {
+  panelIn('#panel', `<div class="panel wide"><div class="ph"><button class="back" id="pBack">‹ Back</button><h2>${title}</h2></div><div class="pb">${body}</div></div>`);
+  $('#pBack').onclick = back;
+}
+function toMenuPanel() { renderMain(); showScreen('#menu'); }
+const seg = (id, opts, val) => `<div class="seg" id="${id}">${opts.map(([v, l, dis]) => `<button data-v="${v}" class="${v == val ? 'on' : ''}" ${dis ? 'disabled title="' + dis + '"' : ''}>${l}</button>`).join('')}</div>`;
+function bindSeg(id, cb) { document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { if (b.disabled) return; document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle('on', x === b)); cb(b.dataset.v); }); }
+function openHow(thenPlay) {
+  panel('How to play', `<ol class="howto">
+    <li><b>Hold left or right</b> (← →, A/D, or drag on the screen) to swing out to that side. Let go and the rope pulls you back to the middle.</li>
+    <li><b>Pass between the two orange entry-gate buoys.</b> On short ropes, swing out to the left first, then cut right through the gate.</li>
+    <li><b>Go round each red buoy on the outside</b> – right, left, right… Switch sides as soon as you pass one.</li>
+    <li><b>Come back through the exit gate.</b> Each pass the rope gets shorter; then the Superhuman zone adds 10 km/h a pass. At 108 km/h it's Endless.</li>
+    <li><b>Balance:</b> the rope load and the wakes push you forward and back. Hold ↑/↓ (or drag up/down) to keep the white mark in the middle. On Pro you must do it yourself.</li>
+  </ol><p class="note">Change the camera with 🎥 or C – try Skier POV, Boat, Judges tower and End course.</p>
+  <div class="btns"><button class="primary big" id="hGo">${thenPlay ? 'Got it – play' : 'Got it'}</button></div>`);
+  $('#hGo').onclick = () => { SAVE.settings.tut = true; persist(); if (thenPlay) newRun('main'); else toMenuPanel(); };
+}
+let practice = { level: 0, watch: false };
+function openPractice() {
+  const opts = Array.from({ length: 9 }, (_, i) => { const l = mainLevel(i); return [i, `${i + 1}: ${l.kmh} km/h · ${l.L} m`]; });
+  panel('Practice', `<label>Pass</label>${seg('prLv', opts, practice.level)}
+    <label>Difficulty</label>${seg('prDiff', [['assisted', 'Assisted'], ['standard', 'Standard'], ['pro', 'Pro']], SAVE.settings.difficulty)}
+    <p class="note">Practice any pass of the ladder as often as you like. Nothing is ranked and no coins are paid.</p>
+    <div class="btns"><button class="primary big" id="prGo">Ski it</button><button id="prWatch">Watch the autopilot</button></div>`);
+  bindSeg('prLv', v => practice.level = +v); bindSeg('prDiff', v => { SAVE.settings.difficulty = v; persist(); });
+  $('#prGo').onclick = () => newRun('practice', { level: practice.level });
+  $('#prWatch').onclick = () => newRun('practice', { level: practice.level, watch: true });
+}
+function openCustom() {
+  const C = SAVE.custom;
+  panel('Custom game', `<p class="note">Just for fun · not ranked. Pick your own boat speed and rope.</p>
+    <label>Boat speed <b id="cKv">${C.kmh} km/h</b></label><input type="range" id="cK" min="20" max="120" step="1" value="${C.kmh}">
+    <label>Rope length</label>${seg('cL', RULES.ROPES.map(r => [r, r + ' m']), C.L)}
+    <label>Progression</label>${seg('cF', [['0', '+3 km/h & shorter rope each pass'], ['1', 'Same every pass']], C.fixed ? '1' : '0')}
+    <p class="note">Ropes under about 9.5 m are too short to reach the buoys.</p>
+    <div class="btns"><button class="primary big" id="cGo">Start</button></div>`);
+  $('#cK').oninput = e => { C.kmh = +e.target.value; $('#cKv').textContent = C.kmh + ' km/h'; persist(); };
+  bindSeg('cL', v => { C.L = +v; persist(); }); bindSeg('cF', v => { C.fixed = v === '1'; persist(); });
+  $('#cGo').onclick = () => newRun('custom', { custom: { ...C } });
+}
+function openEquip() {
+  const hex = n => '#' + n.toString(16).padStart(6, '0');
+  const sw = { skis: id => `linear-gradient(90deg, ${hex(SKIS[id][0])} 60%, ${hex(SKIS[id][1])} 60%)`, suit: id => hex(SUITS[id][0]), helmet: id => hex(HELMETS[id]), boat: id => `linear-gradient(180deg, ${hex(BOATS[id][0])} 55%, ${hex(BOATS[id][1])} 55%)` };
+  const sec = (cat, title) => `<label>${title}</label><div class="items">${Object.entries(ITEMS[cat]).map(([id, it]) => {
+    const own = owns(cat, id), on = SAVE.equip[cat] === id;
+    const btn = on ? '<small>Equipped</small>' : own ? '<small>Tap to equip</small>' : it.cost ? `<small>${it.cost} coins</small>` : `<small>🔒 ${ACH[it.ach]}</small>`;
+    return `<button class="item ${on ? 'on' : ''}" data-c="${cat}" data-id="${id}" ${!own && (!it.cost || SAVE.coins < it.cost) ? 'disabled' : ''}><i style="background:${sw[cat](id)}"></i>${it.n}${btn}</button>`; }).join('')}</div>`;
+  panel(`Equipment <span class="chip gold">${num(SAVE.coins)} coins</span>`, `${sec('skis', 'Slalom ski')}${sec('suit', 'Wetsuit')}${sec('helmet', 'Helmet')}${sec('boat', 'Boat')}
+    <p class="note">Earn 1 coin per buoy in the main game. Looks only – never easier.</p>`);
+  document.querySelectorAll('.item').forEach(b => b.onclick = () => {
+    if (b.disabled) return; const cat = b.dataset.c, id = b.dataset.id, it = ITEMS[cat][id];
+    if (!owns(cat, id)) { if (SAVE.coins < it.cost) return; SAVE.coins -= it.cost; SAVE.own[cat + ':' + id] = 1; }
+    SAVE.equip[cat] = id; persist(); world?.setLook(lookFromSave()); world?.paintBoat(SAVE.equip.boat); openEquip();
+  });
+}
+function openRecords() {
+  const S = SAVE;
+  const hist = S.history.slice(0, 12).map(h => `<tr><td>${new Date(h.t).toLocaleDateString()}</td><td>Pass ${h.pass} · ${h.kmh}/${h.L}</td><td>${h.why}</td><td><b>${num(h.score)}</b></td></tr>`).join('');
+  const ach = Object.entries(ACH).map(([k, a]) => `<span class="chip ${S.ach[k] ? '' : 'dim'}">${S.ach[k] ? '🏅' : '🔒'} ${a}</span>`).join(' ');
+  const falls = Object.entries(S.crashes).map(([k, n]) => `<tr><td>${CRASHES[k]?.name || k}</td><td>${n}</td></tr>`).join('');
+  panel('Records', `<div class="stats"><div><b>${num(S.best)}</b><span>best score</span></div><div><b>${S.bestPass || '–'}</b><span>furthest pass</span></div><div><b>${S.cleanPasses}</b><span>clean passes</span></div><div><b>${num(S.buoysTotal)}</b><span>buoys</span></div></div>
+    <div class="grid2"><div><label>Recent runs</label><table>${hist || '<tr><td class="note">No runs yet</td></tr>'}</table></div>
+    <div><label>Achievements</label><div>${ach}</div><label>Falls</label><table>${falls || '<tr><td class="note">None yet</td></tr>'}</table>${S.bestEndless ? `<label>Endless</label><p>${S.bestEndless} buoys</p>` : ''}</div></div>`);
+}
+function openSettings(fromPause) {
+  const S = SAVE.settings;
+  const sl = (id, label, min, max, step, val) => `<label>${label} <b id="${id}V">${val}</b></label><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  panel('Settings', `<div class="grid2"><div>
+    <label>Camera view</label>${seg('sCam', CAMS, S.cam)}
+    ${sl('sFov', 'Skier POV field of view', 75, 125, 1, S.fov)}${sl('sLens', 'Action-cam fisheye', 0, 0.8, 0.05, S.lens)}${sl('sDist', 'Camera distance', 0.6, 2, 0.1, S.camDist)}${sl('sSens', 'POV follows body', 0.2, 1, 0.05, S.sens)}
+    <label>Lens droplets</label>${seg('sMotion', [['1', 'On'], ['0', 'Off']], S.motion ? '1' : '0')}
+    </div><div>
+    <label>Difficulty</label>${seg('sDiff', [['assisted', 'Assisted'], ['standard', 'Standard'], ['pro', 'Pro']], S.difficulty)}
+    <label>Touch controls</label>${seg('sCtl', [['stick', 'Drag stick'], ['zones', 'Hold left / right half']], S.controls)}
+    <label>Graphics quality</label>${seg('sQual', [['low', 'Low'], ['med', 'Medium'], ['high', 'High']], S.quality)}
+    <label>HUD</label>${seg('sHud', [['full', 'Full'], ['minimal', 'Minimal'], ['immersive', 'Immersive']], S.hud)}
+    ${sl('sMus', 'Music', 0, 1, 0.05, S.music)}${sl('sSfx', 'Ski sound', 0, 1, 0.05, S.sfx)}
+    <label>Vibration</label>${seg('sVib', [['1', 'On'], ['0', 'Off']], S.vib ? '1' : '0')}
+    <label>Invert balance (↑/↓)</label>${seg('sInv', [['0', 'Normal'], ['1', 'Inverted']], S.invert ? '1' : '0')}
+    <div class="btns"><button id="sReset" class="danger">Delete my data</button></div>
+    <p class="note credits">Game by Poti Lake Club · Music: “Vintage Rock” by ikoliks · 3D: three.js</p></div></div>`, fromPause ? () => { state = 'play'; togglePause(); } : toMenuPanel);
+  const bindR = (id, key, after) => { const el = $('#' + id); el.oninput = () => { S[key] = +el.value; $('#' + id + 'V').textContent = el.value; persist(); after?.(); }; };
+  bindR('sFov', 'fov'); bindR('sDist', 'camDist'); bindR('sLens', 'lens'); bindR('sSens', 'sens');
+  bindR('sMus', 'music', () => { if (audio.mode === 'menu') audio.music.volume = S.music; }); bindR('sSfx', 'sfx');
+  bindSeg('sCam', v => { S.cam = v; persist(); }); bindSeg('sMotion', v => { S.motion = v === '1'; persist(); });
+  bindSeg('sDiff', v => { S.difficulty = v; persist(); }); bindSeg('sCtl', v => { S.controls = v; persist(); });
+  bindSeg('sQual', v => { S.quality = v; persist(); onResize(); });
+  bindSeg('sHud', v => { S.hud = v; persist(); }); bindSeg('sVib', v => { S.vib = v === '1'; persist(); vib(30); }); bindSeg('sInv', v => { S.invert = v === '1'; persist(); });
+  let arm = 0;
+  $('#sReset').onclick = () => { if (Date.now() - arm > 3000) { arm = Date.now(); $('#sReset').textContent = 'Tap again to delete everything'; return; } try { localStorage.removeItem(SAVE_KEY); } catch (e) {} loadSave(); toMenu(); toast('Deleted from this device'); };
+}
+
+// ---------------------------------------------------------------- Android back button: pause, close panels, then ask before leaving
+window.androidBack = () => {
+  if (state === 'play' || state === 'between') { togglePause(); return true; }
+  if (state === 'paused') { togglePause(); return true; }
+  if (state === 'replay') { endReplay(); return true; }
+  if (state === 'result') { toMenu(); return true; }
+  if (state === 'menu' && !$('#panel').classList.contains('hidden')) { toMenuPanel(); return true; }
+  if (state === 'menu') {
+    panel('Exit the game?', `<div class="btns"><button class="primary" id="exY">Exit</button><button id="exN">Stay</button></div>`);
+    $('#exY').onclick = () => { if (APP && APP.exit) APP.exit(); }; $('#exN').onclick = toMenuPanel; return true;
+  }
+  return true;
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (state === 'play' || state === 'between') togglePause(); audio.music.pause(); if (audio.ac) audio.ac.suspend().catch(() => {}); } else { if (audio.ac) audio.ac.resume().catch(() => {}); if (audio.mode === 'menu') audio.set('menu'); } });
+
+// ---------------------------------------------------------------- boot
+function boot() {
+  loadSave();
+  initRenderer();
+  setupTouch();
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => audio.unlock(), true);
+  updateMuteBtn();
+  $('#muteBtn').onclick = () => { audio.unlock(); audio.mute(!SAVE.settings.muted); };
+  $('#pauseBtn').onclick = () => togglePause();
+  $('#camBtn').onclick = () => cycleCam();
+  toMenu();
+  $('#loading').classList.add('hidden');
+  requestAnimationFrame(frame);
+  setInterval(() => { const on = state === 'play' || state === 'between' || state === 'replay'; $('#pauseBtn').style.display = state === 'play' || state === 'between' ? '' : 'none'; $('#camBtn').style.display = on ? '' : 'none'; }, 250);
+  window.__game = { get sim() { return sim; }, get state() { return state; }, get run() { return run; }, newRun, toMenu, SAVE: () => SAVE, setPilot(on) { pilot = on ? makeAutopilot() : null; }, startReplay, get camera() { return camera; }, ff(sec) { for (let i = 0; i < sec * 60; i++) stepLive(1 / 60); }, watch(on) { if (run) run.watch = on; pilot = on ? makeAutopilot() : null; } };
+}
+boot();
