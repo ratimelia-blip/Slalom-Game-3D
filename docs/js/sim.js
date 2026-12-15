@@ -316,8 +316,11 @@ export class SlalomSim {
     // ---- lean: the ski's side force (what the rope and drag do not supply) sets the body angle ----
     const hx = Math.cos(s.yaw), hz = Math.sin(s.yaw), nx = -hz, nz = hx;
     const Fx = MASS * s.ax - s.tension * ux + drag * s.vx / Math.max(sp, 1), Fz = MASS * s.az - s.tension * uz + drag * s.vz / Math.max(sp, 1);
-    const req = clamp(Math.atan2(Fx * nx + Fz * nz, MASS * G * K), -1.35, 1.35);
-    s.rollReq += (req - s.rollReq) * Math.min(1, dt * 10);
+    // lean: into the direction you are cutting (stronger with more sideways speed and rope load),
+    // and into the new direction as the turn starts – one smooth lean per cut, no double swing
+    const ropeSide = clamp((Fx * nx + Fz * nz) / (MASS * G * K * 3), -0.25, 0.25);
+    const req = clamp(1.05 * Math.sign(s.vz) * Math.pow(Math.min(1, Math.abs(s.vz) / vmax), 0.7) + 0.35 * s.az / PHYS.accel + ropeSide * 0, -1.25, 1.25);
+    s.rollReq += (req - s.rollReq) * Math.min(1, dt * 7 * K);
     const rate = 4.2 * D.tol * K;
     s.roll += clamp((s.rollReq - s.roll) / 0.08 * dt, -rate * dt, rate * dt);
     const imb = Math.abs(s.rollReq - s.roll);

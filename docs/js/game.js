@@ -296,7 +296,7 @@ class SkierModel {
     for (let i = 0; i < 13; i++) V(i);
     const P = _v;
     // body frame
-    const skiN = _b.copy(P[9]).sub(P[10]).cross(_Y).normalize(); const hd = _a.copy(P[8]).sub(P[7]); const right = (snap.oneHand > 0.5 || hd.lengthSq() < 0.01 ? _a.copy(skiN) : hd.normalize().add(skiN.multiplyScalar(0.3))).normalize();
+    const skiN = _b.copy(P[9]).sub(P[10]).cross(_Y).normalize(); const hd = _a.copy(P[8]).sub(P[7]); if (hd.lengthSq() < 1e-4) hd.copy(skiN); const right = hd.normalize().lerp(skiN, clamp(0.25 + (snap.oneHand || 0) * 0.75, 0, 1)).normalize(); // smooth blend: no torso flip when one hand lets go
     const up = _c.copy(P[1]).sub(P[2]).normalize();
     const sh = (side) => _d.copy(P[1]).addScaledVector(right, side * 0.19).addScaledVector(up, 0.12);
     const hip = (side) => _e.copy(P[2]).addScaledVector(right, side * 0.11);
@@ -1146,10 +1146,9 @@ function stepLive(dt) {
   const frozen = state === 'countdown';
   const slow = sim.phase === 'crash' ? Math.max(0.3, sim.slowmo) : 1;
   simSpeed = lerp(simSpeed, slow, Math.min(1, dt * 3));
-  if (!frozen) acc += dt * simSpeed;
-  const h = 1 / 120; let n = 0;
-  while (acc >= h && n < 14) {
-    acc -= h; n++;
+  // physics steps of equal length that exactly fill this frame (no 60/90/120 Hz judder)
+  const total = frozen ? 0 : Math.min(dt * simSpeed, 14 / 120), steps = Math.ceil(total * 120 - 1e-6), h = steps ? total / steps : 0;
+  for (let n = 0; n < steps; n++) {
     let inp = { steer: 0, pitch: 0 };
     if (pilot) inp = pilot(sim); else if (state === 'play' || state === 'between') inp = readInput();
     if (sim.phase !== 'done') sim.step(h, inp);
@@ -1158,7 +1157,7 @@ function stepLive(dt) {
   const ev = sim.events.splice(0);
   for (const e of ev) recEvents.push(e);
   processEvents(ev, true);
-  const snap = recording[recording.length - 1] || sim.snapshot();
+  const snap = sim.snapshot(); // draw the exact current state, not the last 60 Hz recording
   world.update(snap, dt, camera);
   const mode = state === 'menu' ? menuCam(snap) : SAVE.settings.cam;
   cameraFromSnapshot(snap, mode, dt, false);
