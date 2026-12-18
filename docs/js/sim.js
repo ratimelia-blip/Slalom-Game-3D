@@ -236,7 +236,7 @@ export class RopeSim {
 // balance, wake bumps, falls and the ragdoll.
 // ---------------------------------------------------------------------------
 const NREF = 58 / 3.6;
-export const PHYS = { boost: 10, bodyMin: 1.0, accel: 34, side: 1.1, reach: 2.5, cw: 0.9, home: 2.2, centre: 0.7 };
+export const PHYS = { boost: 10, bodyMin: 1.0, accel: 24, side: 0.92, reach: 2.5, cw: 0.9, home: 2.2, centre: 0.7, edgeUp: 2.5, edgeDown: 3, edgeMin: 0.25, outLoss: 0.6, ropeExp: 0.7 };
 export class SlalomSim {
   constructor(o = {}) {
     this.kmh = o.kmh || 58; this.vb = (this.kmh + PHYS.boost) / 3.6; this.L = o.L || 18.25; this.Lr = this.L + PHYS.reach;
@@ -253,7 +253,7 @@ export class SlalomSim {
     const s = this.s = {
       x: 0, y: 0, z: 0, vx: this.vb, vy: 0, vz: 0, ax: 0, az: 0,
       yaw: 0, torsoYaw: 0, roll: 0, rollReq: 0, pitch: 0.04, stance: 0, crouch: 0.5, reach: 0, oneHand: 0,
-      tension: 0, dT: 0, handle: true, bounce: 0, balBucket: 0, lean: 0,
+      tension: 0, dT: 0, handle: true, bounce: 0, balBucket: 0, lean: 0, edge: 0, edgeDir: 0,
     };
     s.x = this.boat.x - 1.2 - this.L;
     this.phase = 'ski';
@@ -301,11 +301,21 @@ export class SlalomSim {
     // lean out: builds while you keep holding toward the side you are on, fades when you let go or turn back
     const out = d * Math.sign(s.z) > 0 && Math.abs(s.z) > 0.45 * this.L;
     s.lean = clamp(s.lean + (out ? 2.2 : -0.9) * dt * K, 0, 1);
-    const vmax = PHYS.side * v, maxZ = this.maxZ;
+    const ropeK = Math.pow(this.L / 12, PHYS.ropeExp); // a longer rope swings the skier through a wider arc: more speed across
+    const vmax = PHYS.side * v * ropeK, maxZ = this.maxZ;
     const fwdBad = clamp(s.stance - 0.3, 0, 1), backBad = clamp(-s.stance - 0.6, 0, 1); // off-balance skiers cut weaker
-    const A = PHYS.accel * Math.max(1, (v / (100 / 3.6)) ** 2) * (1 - 0.45 * fwdBad - 0.3 * backBad); // above 100 km/h the superhuman body gets stronger
+    const A = PHYS.accel * Math.pow(this.L / 12, PHYS.ropeExp) * Math.max(1, (v / (100 / 3.6)) ** 2) * (1 - 0.45 * fwdBad - 0.3 * backBad); // above 100 km/h the superhuman body gets stronger
     const pvz = s.vz, pvx = s.vx;
-    if (d) { const dv = d * vmax - s.vz; s.vz += clamp(dv, -A * dt, A * dt); }
+    // the edge has to be set before the ski pulls: power builds over ~0.4 s of holding a direction,
+    // drops when you let go or switch, and is weaker the further out you already are (the rope angle opens)
+    const dir = Math.sign(d);
+    if (dir && dir === s.edgeDir) s.edge = Math.min(1, s.edge + PHYS.edgeUp * K * dt);
+    else s.edge = Math.max(PHYS.edgeMin, s.edge - PHYS.edgeDown * K * dt), s.edgeDir = dir || s.edgeDir;
+    if (!dir) s.edge = Math.max(0, s.edge - PHYS.edgeDown * K * dt);
+    if (d) {
+      const dv = d * vmax - s.vz, out = Math.sign(dv) === Math.sign(s.z) ? 1 - PHYS.outLoss * (Math.abs(s.z) / maxZ) ** 2 : 1;
+      s.vz += clamp(dv, -A * dt, A * dt) * Math.max(PHYS.edgeMin, s.edge) * out;
+    }
     else s.vz += (-s.vz * PHYS.home - s.z * PHYS.centre) * dt;
     if (s.z * s.vz > 0) { const cap = vmax * Math.sqrt(Math.max(0, (maxZ - Math.abs(s.z)) / (0.3 * maxZ))); if (Math.abs(s.vz) > cap) s.vz = Math.sign(s.vz) * cap; }
     const pz = s.z, px = s.x;
