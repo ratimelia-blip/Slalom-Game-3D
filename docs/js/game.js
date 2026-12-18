@@ -1382,26 +1382,25 @@ async function rpc(fn, args) {
   return j;
 }
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-let roomPoll = 0, roomSize = 2;
+let roomPoll = 0, roomSize = 2; // 2 = 1 v 1, 0 = ∞; any other number can be typed
 function stopPoll() { clearInterval(roomPoll); roomPoll = 0; }
 function openRooms() {
   stopPoll();
-  const m = me(), sizes = [2, 3, 4, 5, 6, 10, 20, 50];
-  panel('Competition', `<div class="grid2"><div>
+  const m = me(), sizes = [2];
+  panel('Competition', `<div>
     <label>Your name</label><input id="rmNick" maxlength="20" value="${esc(m.name)}">
     <label>Create a competition</label><input id="rmName" maxlength="40" value="${esc(m.name)}'s slalom">
     <label>Skiers</label>${seg('rmSize', [...sizes.map(n => [n, n === 2 ? '1 v 1' : String(n)]), ['0', '∞']], roomSize)}
     <label>Or exactly <input id="rmN" type="number" min="2" max="1000" inputmode="numeric" style="width:90px"> skiers</label>
-    <label>Starting pass</label>${seg('rmStart', RULES.LADDER.map((l, i) => [i, `${l.kmh} · ${l.L.toFixed(2)}`]), 0)}
+    <label>Starting pass</label><select id="rmStart">${RULES.LADDER.map((l, i) => `<option value="${i}">${l.kmh} km/h · ${l.L.toFixed(2)} m</option>`).join('')}</select>
     <p class="note">Full rooms start by themselves. With ∞ the host starts whenever they want.</p>
     <div class="btns"><button class="primary" id="rmCreate">Create</button></div>
-  </div><div>
     <label>Join with a code</label><input id="rmCode" maxlength="5" placeholder="ABCDE" style="text-transform:uppercase">
     <div class="btns"><button class="primary" id="rmJoin">Join</button></div>
     <label>My rooms</label><div id="rmMine">${m.rooms.length ? m.rooms.slice(0, 8).map(c => `<button class="chip" data-c="${esc(c)}">${esc(c)}</button>`).join(' ') : '<span class="note">None yet</span>'}</div>
-    <p class="note" id="rmErr"></p></div></div>`);
+    <p class="note" id="rmErr"></p></div>`);
   let start = 0;
-  bindSeg('rmSize', v => { roomSize = +v; $('#rmN').value = ''; }); bindSeg('rmStart', v => start = +v);
+  bindSeg('rmSize', v => { roomSize = +v; $('#rmN').value = ''; }); $('#rmStart').onchange = e => start = +e.target.value;
   const err = t => { $('#rmErr').textContent = t; };
   const nick = () => { const n = $('#rmNick').value.trim().slice(0, 20) || m.name; m.name = n; saveMe(m); return n; };
   $('#rmCreate').onclick = async () => {
