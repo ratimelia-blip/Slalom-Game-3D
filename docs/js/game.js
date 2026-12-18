@@ -1329,7 +1329,7 @@ function togglePause(force) {
     state = 'paused'; hud(false);
     panelIn('#pause', `<div class="panel small"><h2>Paused</h2><p class="note">Pass ${run.level + 1} · ${quarters(sim.score)}/6 buoys</p><div class="btns col"><button class="primary" id="pRes">Resume</button>${run.mode === 'practice' ? '<button id="pRet">Restart pass</button>' : ''}<button id="pSet">Settings</button><button id="pMenu">Quit to menu</button></div></div>`);
     $('#pRes').onclick = () => togglePause(); if ($('#pRet')) $('#pRet').onclick = () => startPass();
-    $('#pSet').onclick = () => openSettings(true); $('#pMenu').onclick = () => { if (run.mode === 'main' && run.score) commitRun(); toMenu(); };
+    $('#pSet').onclick = () => openSettings(true); $('#pMenu').onclick = () => { if (run.room) { addPass(sim.score); commitRun(); return roomSubmit({ title: 'Run stopped' }); } if (run.mode === 'main' && run.score) commitRun(); toMenu(); };
     audio.set('off');
   } else if (state === 'paused' && force !== true) { state = sim.phase === 'cooldown' ? 'between' : 'play'; showScreen(null); hud(true); lastT = performance.now(); audio.set('game'); }
 }
@@ -1418,16 +1418,16 @@ function showRoom(r) {
   stopPoll();
   const m = me(), host = r.host === m.id, mine = r.players.find(p => p.player === m.id), n = r.players.length, lv = mainLevel(r.start_pass);
   const status = r.status === 'lobby' ? `Waiting for skiers · ${n}${r.size ? ' / ' + r.size : ' (unlimited)'}` : r.status === 'running' ? 'Competition running – everyone skis one run' : 'Finished';
-  const rows = r.players.map((p, i) => `<tr><td>${r.status === 'lobby' ? '' : p.done ? i + 1 : '–'}</td><td>${esc(p.name)}${p.player === r.host ? ' <span class="chip dim">host</span>' : ''}${p.player === m.id ? ' <span class="chip">you</span>' : ''}</td><td><b>${p.done ? quarters(+p.score) : r.status === 'lobby' ? '' : 'skiing…'}</b></td><td class="note">${esc(p.detail || '')}</td></tr>`).join('');
+  const rows = r.players.map((p, i) => `<tr><td>${r.status === 'lobby' ? '' : p.done ? i + 1 : '–'}</td><td>${esc(p.name)}${p.player === r.host ? ' <span class="chip dim">host</span>' : ''}${p.player === m.id ? ' <span class="chip">you</span>' : ''}</td><td><b>${p.done ? quarters(+p.score) : r.status === 'lobby' ? '' : p.started ? 'skiing…' : 'waiting'}</b></td><td class="note">${esc(p.detail || '')}</td></tr>`).join('');
   panel(`${esc(r.name)} <span class="chip gold">${esc(r.code)}</span>`, `<p class="note">${status} · start ${lv.kmh} km/h / ${lv.L.toFixed(2)} m. Share the code <b>${esc(r.code)}</b> with your friends.</p>
     <table>${rows}</table>
-    <div class="btns">${r.status === 'running' && mine && !mine.done ? '<button class="primary big" id="rmSki">Ski your run</button>' : ''}
+    <div class="btns">${r.status === 'running' && mine && !mine.done && !mine.started ? '<button class="primary big" id="rmSki">Ski your run</button>' : ''}
     ${host && r.status === 'lobby' && n >= 2 ? '<button class="primary" id="rmStartNow">Start now</button>' : ''}${host && r.status === 'running' ? '<button id="rmEnd">End competition</button>' : ''}
     <button id="rmRefresh">Refresh</button></div><p class="note" id="rmErr"></p>`, openRooms);
   const act = async (fn) => { try { showRoom(await rpc(fn, { p_code: r.code, p_player: m.id, p_secret: m.secret })); } catch (e) { $('#rmErr').textContent = e.message; } };
   if ($('#rmStartNow')) $('#rmStartNow').onclick = () => act('slalom_start_room');
   if ($('#rmEnd')) $('#rmEnd').onclick = () => act('slalom_start_room');
-  if ($('#rmSki')) $('#rmSki').onclick = () => { stopPoll(); newRun('main', { level: r.start_pass, room: r.code }); };
+  if ($('#rmSki')) $('#rmSki').onclick = async () => { try { await rpc('slalom_begin', { p_code: r.code, p_player: m.id, p_secret: m.secret }); stopPoll(); newRun('main', { level: r.start_pass, room: r.code }); } catch (e) { $('#rmErr').textContent = e.message; } }; // one run each, recorded on the server
   const refresh = async () => { try { const x = await rpc('slalom_room', { p_code: r.code }); if (x && JSON.stringify(x) !== JSON.stringify(r)) showRoom(x); } catch (e) {} };
   $('#rmRefresh').onclick = refresh;
   if (r.status !== 'finished') roomPoll = setInterval(() => { if ($('#rmRefresh')) refresh(); else stopPoll(); }, 4000);
