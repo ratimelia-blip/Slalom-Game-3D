@@ -26,32 +26,37 @@ function makeNoise(r) {
 // (259 m in all), boat guide buoys 1.15 m from the centre line.
 // ---------------------------------------------------------------------------
 export const RULES = {
-  ROPES: [18.25, 16, 14.25, 13, 12, 11.25, 10.75, 10.25, 9.75],
-  BX: 11.5,           // turn buoy distance from the centre line (m)
-  PASS_MARGIN: 0.2,   // the ski must be this far outside the buoy line
-  GATE: 1.75,         // pass a gate within this distance of the centre line
-  GUIDE: 1.15,        // boat guide buoys
-  BUOY_X: [0, 1, 2, 3, 4, 5].map(i => 27 + 41 * i),
-  EXIT: 27 + 41 * 5 + 27,
-  SET: 6 * 41,        // one set of 6 buoys (endless repeats them)
-  PLAN: [[58, 18.25], [58, 14.25], [58, 12], [58, 10.75]], // main game passes 1-4
-  SUPER_STEP: 10, TOP: 108,                                 // Superhuman: +10 km/h a pass up to 108
-  BUOY_POINTS: 100, PASS_POINTS: 200,                       // ×(pass number)
+  // IWWF World Waterski Rules 2026, Rule 8 (Slalom), 5.09e (tow line loops), 8.16 (official course)
+  ROPES: [18.25, 16, 14.25, 13, 12, 11.25, 10.75, 10.25, 9.75, 9.5],
+  OFF: { 18.25: 'long line', 16: '15 off', 14.25: '22 off', 13: '28 off', 12: '32 off', 11.25: '35 off', 10.75: '38 off', 10.25: '39½ off', 9.75: '41 off', 9.5: '41¾ off' },
+  BX: 11.5,          // F: turn buoys from the centre line
+  GATE: 1.25,        // E: entry/exit gate buoys from the centre line (8.08b: ski centre outside the buoy centre = miss)
+  GUIDE: 1.15,       // G: boat guide buoys
+  RIDE_OVER: 0.1,    // 8.08a: ski centre within 10 cm of the buoy centre = riding over (a miss); further out = graze (allowed)
+  TIGHT: 120,        // N of rope load counted as "a tight line under the power of the boat" (8.09c)
+  BUOY_X: [0, 1, 2, 3, 4, 5].map(i => 27 + 41 * i), // A = 27, B = 41
+  EXIT: 27 + 41 * 5 + 27,                            // T = 259
+  PRE: 55,                                           // H: pre-gates
+  SET: 6 * 41,
+  START: 49, STEP: 3, SHORTEN: 58,                   // +3 km/h a pass up to the shortening speed (Men Open, 8.02), then shorter loops
 };
-RULES.SUPER_FROM = RULES.PLAN.length;
-RULES.ENDLESS_FROM = RULES.SUPER_FROM + Math.ceil((RULES.TOP - 58) / RULES.SUPER_STEP) - 1; // the pass that reaches 108 is endless
-export const buoySide = i => (i % 2 ? -1 : 1); // buoy 1 on the right
+RULES.LADDER = [];
+for (let k = RULES.START; k < RULES.SHORTEN; k += RULES.STEP) RULES.LADDER.push({ kmh: k, L: 18.25 });
+for (const L of RULES.ROPES) RULES.LADDER.push({ kmh: RULES.SHORTEN, L });
+export const buoySide = i => (i % 2 ? -1 : 1); // buoy 1 on the right (8.16)
+export const quarters = x => { const w = Math.floor(x + 1e-6), f = Math.round((x - w) * 4); return (w || !f ? String(w) : '') + ['', '¼', '½', '¾'][f]; };
 
-// pass i (0-based) of the main game
+// pass i (0-based) of the ladder: 49, 52, 55, 58 km/h on 18.25 m, then 58 km/h on each shorter loop
 export function mainLevel(i) {
-  const [s, l] = i < RULES.PLAN.length ? RULES.PLAN[i] : [Math.min(RULES.TOP, 58 + RULES.SUPER_STEP * (i - RULES.PLAN.length + 1)), 10.75];
-  return { kmh: s, L: l, superhuman: i >= RULES.SUPER_FROM, endless: i >= RULES.ENDLESS_FROM };
+  const l = RULES.LADDER[Math.min(i, RULES.LADDER.length - 1)];
+  return { kmh: l.kmh, L: l.L, superhuman: false, endless: false, last: i >= RULES.LADDER.length - 1 };
 }
-// custom game: each pass +3 km/h and the next shorter rope, or the same every pass
+// custom game: same steps from the speed and rope you pick (or the same every pass)
 export function customLevel(c, i) {
   if (c.fixed) return { kmh: c.kmh, L: c.L, superhuman: false, endless: false };
-  const shorter = RULES.ROPES.filter(x => x < c.L), l = i === 0 ? c.L : (shorter[Math.min(i - 1, shorter.length - 1)] ?? c.L);
-  return { kmh: c.kmh + 3 * i, L: l, superhuman: false, endless: false };
+  let kmh = c.kmh, L = c.L;
+  for (let n = 0; n < i; n++) { if (kmh + RULES.STEP <= Math.max(RULES.SHORTEN, c.kmh)) kmh += RULES.STEP; else { const sh = RULES.ROPES.filter(x => x < L); if (sh.length) L = sh[0]; } }
+  return { kmh, L, superhuman: false, endless: false, last: false };
 }
 
 export const DIFFICULTY = {
@@ -252,7 +257,7 @@ export class SlalomSim {
     };
     s.x = this.boat.x - 1.2 - this.L;
     this.phase = 'ski';
-    this.ev = 0; this.status = [0, 0, 0, 0, 0, 0]; this.done = 0;
+    this.ev = 0; this.status = [0, 0, 0, 0, 0, 0]; this.done = 0; this.pts = [0, 0, 0, 0, 0, 0]; this.cur = null;
     this.fail = null; this.crash = null; this.rag = null; this.result = null;
     this.stability = 1; this.slowmo = 1;
     this.m = { maxSpeed: 0, maxT: 0, wakeHits: 0, buoyZ: [], gateZ: null, exitZ: null, imbalancePeak: 0 };
@@ -369,41 +374,52 @@ export class SlalomSim {
 
   // ------------- rule checks (as in the 2D game): gates within 1.75 m of centre, ski outside each buoy
   eventX(ev) { return ev === 0 ? this.gateX : ev <= 6 ? RULES.BUOY_X[ev - 1] + this.off : RULES.EXIT + this.off; }
+  // Rule 8.08 / 8.09: gates judged at the front binding; each buoy ¼ (outside it at its level),
+  // ½ (back inside the buoy line before the next buoy), 1 (across the boat-guide line, tight line, by the next buoy)
+  get score() { return this.pts.reduce((a, b) => a + b, 0); }
+  _partial() {
+    const s = this.s, b = this.cur; if (b == null || b >= 6) return;
+    const side = buoySide(b), z = s.z * side, p = this.pts;
+    if (p[b] < 0.5 && z < RULES.BX) { p[b] = 0.5; this.event('half', { n: b + 1 }); }
+    if (b < 5 && p[b] < 1 && p[b] >= 0.5 && z < RULES.GUIDE && s.tension > RULES.TIGHT * this.K * this.K) { p[b] = 1; this.status[b] = 1; this.event('full', { n: b + 1 }); }
+  }
   _course(px, pz) {
     const s = this.s;
+    this._partial();
     while (this.phase === 'ski') {
       const ex = this.eventX(this.ev);
       if (!(px < ex && s.x >= ex)) break;
-      const z = s.z; // the 2D game checks the position at the end of the step
+      const z = s.z;
       if (this.ev === 0) {
         this.m.gateZ = z;
-        if (Math.abs(z) > RULES.GATE) return this._fail('gate', 'Missed the entry gate', 'Pass between the two orange buoys at the start. Stay near the middle before it – on short ropes swing out left first.');
+        if (Math.abs(z) > RULES.GATE) return this._fail('gate', 'Missed the entry gate', `Your ski passed ${(Math.abs(z) - RULES.GATE).toFixed(2)} m outside the gate buoy. Rule 8.08b: the ski must pass inside the centre of both entry-gate buoys.`);
         this.event('gate', { z });
       } else if (this.ev <= 6) {
-        const i = this.ev - 1, side = buoySide(i);
+        const i = this.ev - 1, side = buoySide(i), zz = z * side;
         this.m.buoyZ[i] = z;
-        if (z * side > RULES.BX + RULES.PASS_MARGIN) {
-          this.status[i] = 1; this.done++;
-          this.event('buoy', { n: i + 1, z, side, margin: z * side - RULES.BX - RULES.PASS_MARGIN });
-          if (this.ev === 6 && this.endless) { this.off += RULES.SET; this.status = [0, 0, 0, 0, 0, 0]; this.ev = 0; this.event('set'); }
-        } else {
-          this.status[i] = 2;
-          return this._fail('buoy', `Missed buoy ${i + 1}`, z * side > 0 ? `You were ${(RULES.BX + RULES.PASS_MARGIN - z * side).toFixed(1)} m short. Start the swing toward this buoy earlier.` : 'You were still on the other side. Switch sides as soon as you pass a buoy.');
-        }
+        if (zz < RULES.BX - RULES.RIDE_OVER) { this.status[i] = 2; return this._fail('buoy', `Missed buoy ${i + 1}`, zz > 0 ? `You were ${(RULES.BX - zz).toFixed(2)} m inside it. Hold toward the buoy longer and lean out to reach round it.` : 'You were still on the other side. Start the next cut as soon as you are round a buoy.'); }
+        if (zz < RULES.BX + RULES.RIDE_OVER) { this.status[i] = 2; return this._fail('buoy', `Rode over buoy ${i + 1}`, 'Your ski went over the buoy (Rule 8.08a: riding over is a miss, grazing is allowed). Go a little wider.'); }
+        this.pts[i] = 0.25; this.status[i] = 3; this.cur = i; this.done = this.score;
+        this.event('buoy', { n: i + 1, z, side, margin: zz - RULES.BX - RULES.RIDE_OVER });
+        if (this.ev === 6 && this.endless) { this.off += RULES.SET; this.status = [0, 0, 0, 0, 0, 0]; this.ev = 0; this.event('set'); }
       } else {
+        // 8.09d: exit gate after buoy 6 (buoy 6 is on the left, so "outside right" means overshooting the gate)
         this.m.exitZ = z;
-        if (Math.abs(z) > RULES.GATE) return this._fail('exit', 'Missed the exit gate', 'After buoy 6, come back to the middle and pass between the two orange buoys.');
-        this.phase = 'cooldown'; this.coolT = this.t;
-        this.result = { clean: true, buoys: this.done };
-        this.event('clean', {});
-        return;
+        if (Math.abs(z) <= RULES.GATE) {
+          this.pts[5] = 1; this.status[5] = 1; this.done = 6;
+          this.phase = 'cooldown'; this.coolT = this.t; this.result = { clean: true, buoys: 6 };
+          this.event('clean', {}); return;
+        }
+        if (z > RULES.GATE) { this.pts[5] = 1; this.status[5] = 1; this.done = 6; return this._fail('exit', 'Outside the exit gate (right)', 'Rule 8.09d: passing outside the right side of the exit gate scores 6 buoys, but you cannot continue to the next pass.'); }
+        this.pts[5] = Math.max(this.pts[5], 0.5); this.done = this.score;
+        return this._fail('exit', 'Outside the exit gate (left)', 'Rule 8.09d: passing outside the left side of the exit gate scores 5½. Come back through the middle after buoy 6.');
       }
       this.ev++;
     }
   }
   _fail(kind, title, why) {
     this.fail = { kind, title, why };
-    this.result = { clean: false, buoys: this.done, fail: this.fail };
+    this.result = { clean: false, buoys: this.score, fail: this.fail };
     this.event('fail', this.fail);
     this._startCrash('let_go');
   }
@@ -435,8 +451,10 @@ export class SlalomSim {
     this.phase = 'crash';
     this.slowmo = type === 'let_go' ? 0.6 : 0.3;
     if (type !== 'let_go') {
+      if (this.cur === 5 && s.z * -1 < RULES.GUIDE && this.ev === 7) { this.pts[5] = 1; this.status[5] = 1; } // 8.09d: fall after crossing the guide line = 6
+      this.done = this.score;
       this.fail = { kind: 'fall', title: CRASHES[type].name, why: CRASHES[type].why, fix: CRASHES[type].fix };
-      this.result = { clean: false, buoys: this.done, fail: this.fail, crash: type };
+      this.result = { clean: false, buoys: this.score, fail: this.fail, crash: type };
       this.event('crash', { type });
       this.event('fail', this.fail);
     }
@@ -468,7 +486,7 @@ export class SlalomSim {
       handle: s.handle, tension: s.tension, yaw: s.yaw, pitch: s.pitch, roll: s.roll, stance: s.stance,
       speed: this.rag ? Math.hypot(...this.rag.velocity(2, 1 / 120)) : this.speed, x: s.x, y: s.y, z: s.z,
       skiOn: this.rag ? this.rag.skiOn : true, stab: this.stability, slowmo: this.slowmo, off: this.off, ev: this.ev,
-      status: this.status.slice(), rope: this.ropeSim.p.map(q => q.slice()), K: this.K, oneHand: s.oneHand, oneSide: s.oneSide || 1, reach: s.reach, endless: this.endless, gateOn: this.gateX === this.off,
+      status: this.status.slice(), buoyPts: this.pts.slice(), rope: this.ropeSim.p.map(q => q.slice()), K: this.K, oneHand: s.oneHand, oneSide: s.oneSide || 1, reach: s.reach, endless: this.endless, gateOn: this.gateX === this.off,
     };
   }
 }
@@ -489,7 +507,7 @@ export function makeAutopilot(p = {}) {
     else if (ev <= 6) {
       const side = buoySide(ev - 1), bx = sim.eventX(ev);
       // switch early once safely outside the buoy line and nearly there
-      const safe = s.z * side > RULES.BX + RULES.PASS_MARGIN + P.margin && (bx - s.x < P.early * v || sim.L + PHYS.reach - RULES.BX > P.roomy); // wide enough: start the next cut (long ropes: as soon as you are outside the line)
+      const safe = s.z * side > RULES.BX + RULES.RIDE_OVER + P.margin && (bx - s.x < P.early * v || sim.L + PHYS.reach - RULES.BX > P.roomy); // wide enough: start the next cut (long ropes: as soon as you are outside the line)
       inp.steer = safe ? (P.coast ? 0 : -side * 0.6) : side;
     } else inp.steer = aim(0, sim.eventX(7));
     if (P.wobble) inp.steer = clamp(inp.steer + P.wobble * Math.sin(sim.t * 2.3), -1, 1);

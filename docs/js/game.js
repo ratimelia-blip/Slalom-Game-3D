@@ -1,7 +1,7 @@
 // BUOY/LINE – Waterski Slalom · 3D renderer + game. Built on the RAMP/LINE engine.
 import * as THREE from '../lib/three.module.js';
 import { Sky } from '../lib/Sky.js';
-import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, clamp, lerp, D2R } from './sim.js';
+import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, quarters, clamp, lerp, D2R } from './sim.js';
 const ENVS = {
   morning:  { name: 'Tournament Lake', elev: 36, az: 55, turb: 3, ray: 1.2, mie: 0.0025, sun: 0xffe0b0, sunI: 2.8, hemiS: 0xbfd4f0, hemiG: 0x45553a, hemiI: 0.85, fog: 0xc8d6e2, horizon: [0.8, 0.85, 0.9], zenith: [0.36, 0.55, 0.84], deep: [0.2, 0.17, 0.1], shallow: [0.36, 0.3, 0.18], shore: [0.2, 0.25, 0.12], chop: 0.9, exp: 0.62 },
   midday:   { name: 'Midday Sun',   elev: 58, az: 200, turb: 2.5, ray: 1.0, mie: 0.003, sun: 0xfff6e8, sunI: 3.2, hemiS: 0xc4dcff, hemiG: 0x4a5c3c, hemiI: 1.0, fog: 0xbfd2e6, horizon: [0.75, 0.84, 0.93], zenith: [0.22, 0.42, 0.78], deep: [0.08, 0.11, 0.08], shallow: [0.2, 0.23, 0.15], shore: [0.1, 0.16, 0.09], chop: 1.0, exp: 0.55 },
@@ -698,7 +698,7 @@ class World {
   buildCourse() {
     const group = new THREE.Group();
     const turnM = [0, 1, 2, 3, 4, 5].map(() => buoyMat(0xe2231a, 0x33ff66));
-    const gateM = buoyMat(0xff8a00), guideM = buoyMat(0xffd200), preM = buoyMat(0xff8a00);
+    const gateM = buoyMat(0xff6a00), guideM = buoyMat(0xffd200), preM = buoyMat(0x2fbf4a); // 8.16: gates red/orange, guides yellow, pre-gates green
     const turn = RULES.BUOY_X.map((x, i) => { const b = makeBuoy(0.23, turnM[i]); b.position.set(x, 0, buoySide(i) * RULES.BX); group.add(b); return b; });
     // the made/missed ring that lights up around a turn buoy
     const ringM = turn.map(() => new THREE.MeshBasicMaterial({ color: 0x3ddc84, transparent: true, opacity: 0, depthWrite: false }));
@@ -706,7 +706,7 @@ class World {
     const gates = [];
     for (const x of [0, RULES.EXIT]) for (const z of [-RULES.GATE, RULES.GATE]) { const g = makeBuoy(0.2, gateM); g.position.set(x, 0, z); group.add(g); gates.push(g); }
     // pre-gates 55 m before the entry gate
-    const pre = []; for (const z of [-RULES.GATE, RULES.GATE]) { const g = makeBuoy(0.18, preM); g.position.set(-55, 0, z); group.add(g); pre.push(g); }
+    const pre = []; for (const z of [-RULES.GATE, RULES.GATE]) { const g = makeBuoy(0.18, preM); g.position.set(-RULES.PRE, 0, z); group.add(g); pre.push(g); }
     for (const x of [...RULES.BUOY_X, 0, RULES.EXIT]) for (const z of [-RULES.GUIDE, RULES.GUIDE]) { const g = makeBuoy(0.12, guideM); g.position.set(x, 0, z); group.add(g); }
     return { group, turn, turnM, rings, ringM, gates, entry: [...gates.slice(0, 2), ...pre], exit: gates.slice(2) };
   }
@@ -817,6 +817,7 @@ function loadSave() {
   SAVE = deepMerge(structuredClone(DEFAULT_SAVE), raw || {});
   if (!raw && matchMedia('(pointer: coarse)').matches) SAVE.settings.quality = 'med';
   if (!CAMS.some(c => c[0] === SAVE.settings.cam)) SAVE.settings.cam = 'chase';
+  if ((SAVE.v || 1) < 2) { SAVE.best = 0; SAVE.history = []; SAVE.bestPass = 0; SAVE.v = 2; } // scores are IWWF buoy counts since v2
   if (!DIFFICULTY[SAVE.settings.difficulty]) SAVE.settings.difficulty = 'standard';
 }
 function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(SAVE)); } catch (e) {} }
@@ -829,7 +830,7 @@ const ITEMS = {
   helmet: { white: { n: 'White', cost: 0 }, black: { n: 'Matte Black', cost: 0 }, orange: { n: 'Orange', cost: 120 }, blue: { n: 'Blue', cost: 200 }, chrome: { n: 'Chrome', ach: 'super' } },
   boat: { classic: { n: 'Classic', cost: 0 }, racer: { n: 'Racer', cost: 300 }, sky: { n: 'Sky', cost: 250 }, camo: { n: 'Camo', cost: 450 }, golden: { n: 'Golden', cost: 800 }, stealth: { n: 'Stealth', ach: 'endless' } },
 };
-const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Reach the Superhuman zone', endless: 'Reach Endless', b100: '100 buoys in total' };
+const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Clean pass at 10.25 m (39½ off)', endless: 'Run the whole ladder to 9.5 m', b100: '100 buoys in total' };
 const owns = (cat, id) => { const it = ITEMS[cat][id]; return it.cost === 0 || SAVE.own[cat + ':' + id] || (it.ach && SAVE.ach[it.ach]); };
 const lookFromSave = () => ({ ...SAVE.equip, skin: 1 });
 
@@ -961,7 +962,7 @@ function levelOf(r, i) {
   return mainLevel(i);
 }
 function newRun(mode, opts = {}) {
-  run = { mode, level: opts.level || 0, score: 0, buoys: 0, passBuoys0: 0, snapScore: 0, snapBuoys: 0, continued: false, custom: opts.custom || null, env: opts.env || pickEnv(), watch: !!opts.watch };
+  run = { mode, level: opts.level || 0, start: opts.level || 0, first: true, score: 0, buoys: 0, passBuoys0: 0, snapScore: 0, snapBuoys: 0, continued: false, custom: opts.custom || null, env: opts.env || pickEnv(), watch: !!opts.watch };
   buildWorld(run.env);
   world.setLook(lookFromSave());
   startPass();
@@ -973,7 +974,7 @@ function startPass(off = 0) {
   const diff = run.mode === 'demo' ? 'standard' : SAVE.settings.difficulty;
   sim = new SlalomSim({ kmh: lv.kmh, L: lv.L, endless: lv.endless, difficulty: diff, off });
   pilot = run.mode === 'demo' || run.watch ? makeAutopilot({ wobble: run.mode === 'demo' ? 0.1 : 0 }) : null;
-  run.snapScore = run.score; run.snapBuoys = run.buoys; run.passDone = 0;
+  run.snapScore = run.score; run.snapBuoys = run.buoys; run.snapFirst = run.first; run.passDone = 0;
   recording = []; recEvents = []; replay = null; acc = 0; simSpeed = 1;
   world.reset(); lens.clearDrops(); camState.mode = null; camState.fwd.set(1, 0, 0);
   lens.mat.uniforms.uUnder.value = 0; lens.mat.uniforms.uFlash.value = 0;
@@ -982,9 +983,7 @@ function startPass(off = 0) {
   audio.set('game');
   updateHudStatic();
   document.body.classList.toggle('super', !!lv.superhuman);
-  if (lv.endless) banner('ENDLESS', 'No exit gate · ski until you miss');
-  else if (run.mode === 'main' && run.level === RULES.SUPER_FROM) banner('SUPERHUMAN ZONE', `${lv.kmh} km/h · ${lv.L} m rope`);
-  else banner(`PASS ${run.level + 1}`, `${lv.kmh} km/h · ${lv.L} m rope`);
+  banner(`PASS ${run.level + 1}`, `${lv.kmh} km/h · ${lv.L.toFixed(2)} m · ${RULES.OFF[lv.L] || ''}`);
   if (!SAVE.settings.tut && run.mode !== 'demo') { toast('Hold LEFT/RIGHT to swing out · round each red buoy on the outside · through the orange gates'); }
 }
 function hud(on) { $('#hud').classList.toggle('hidden', !on); $('#touch').classList.toggle('hidden', !on || !isTouch()); }
@@ -997,10 +996,11 @@ function processEvents(evts, live) {
       case 'gate': if (live && run.mode !== 'demo') hudMsg('GATE ✓', 'cyan'); break;
       case 'buoy': {
         if (!live) break;
-        if (run.mode !== 'demo') { run.score += RULES.BUOY_POINTS * (run.level + 1); run.buoys++; run.passDone++; hudMsg(`BUOY ${e.n} ✓`, 'green'); vib(15); updateHudStatic(); }
+        if (run.mode !== 'demo') { hudMsg(`BUOY ${e.n} – ¼`, 'green'); vib(15); }
         world.spray.burst(sim.s.x, sim.s.z, 3);
         break;
       }
+      case 'full': if (live && run.mode !== 'demo') { hudMsg(`BUOY ${e.n} ✓`, 'green'); updateHudStatic(); } break;
       case 'set': if (live && run.mode !== 'demo') { run.snapScore = run.score; run.snapBuoys = run.buoys; hudMsg('NEXT SET', 'cyan'); } break;
       case 'clean': if (live) onClean(); break;
       case 'fail': if (live) onFail(e); break;
@@ -1012,14 +1012,13 @@ function processEvents(evts, live) {
 function onClean() {
   if (run.mode === 'demo') return;
   state = 'between';
-  const bonus = RULES.PASS_POINTS * (run.level + 1);
-  run.score += bonus; vib(40); world.cheer = 1;
-  SAVE.cleanPasses++; give('clean'); if (run.lv.L <= 10.75 && run.mode === 'main') give('shortline');
+  addPass(6); vib(40); world.cheer = 1;
+  SAVE.cleanPasses++; give('clean'); if (run.lv.L <= 10.75 && run.lv.L > 0 && run.mode === 'main') give('shortline'); if (run.lv.L <= 10.25 && run.mode === 'main') give('super');
   if (run.mode === 'main') SAVE.bestPass = Math.max(SAVE.bestPass, run.level + 1);
   persist();
+  if (run.mode === 'main' && mainLevel(run.level).last) { banner('LADDER COMPLETE', `${quarters(run.score)} buoys`); const id0 = sim; setTimeout(() => { if (sim === id0) { state = 'over'; showResult({ title: 'Ladder complete', why: 'You ran every loop down to 9.50 m.' }); } }, 1900); give('endless'); return; }
   const nx = levelOf(run, run.level + 1);
-  const sub = run.mode === 'main' && run.level + 1 === RULES.SUPER_FROM ? `Superhuman zone next: ${nx.kmh} km/h` : run.mode === 'main' && run.level + 1 === RULES.ENDLESS_FROM ? `Endless next: ${nx.kmh} km/h · no exit gate` : `Next: ${nx.kmh} km/h · ${nx.L} m rope`;
-  banner(`6/6 CLEAN PASS  +${num(bonus)}`, run.mode === 'practice' ? 'Practice: same pass again' : sub);
+  banner('6 BUOYS – CLEAN PASS', run.mode === 'practice' ? 'Practice: same pass again' : `Next: ${nx.kmh} km/h · ${nx.L.toFixed(2)} m · ${RULES.OFF[nx.L] || ''}`);
   updateHudStatic();
   const id = sim;
   const next = () => setTimeout(() => {
@@ -1032,6 +1031,7 @@ function onClean() {
 }
 function onFail(e) {
   if (run.mode === 'demo') return;
+  addPass(sim.score);
   state = 'over'; vib(180); world.cheer = 0;
   if (sim.crash && sim.crash.type !== 'let_go') { SAVE.crashes[sim.crash.type] = (SAVE.crashes[sim.crash.type] || 0) + 1; }
   hudMsg(e.title.toUpperCase(), 'red');
@@ -1043,6 +1043,14 @@ function onFail(e) {
     if (run.mode === 'main' && !run.continued) return offerContinue(e);
     showResult(e);
   }, sim.crash && sim.crash.type !== 'let_go' ? 2300 : 1500);
+}
+// 8.11: six points for each waived pass, only if the first pass skied is perfect
+function addPass(pts) {
+  if (run.mode === 'demo' || run.passAdded === sim) return; run.passAdded = sim;
+  run.lastPass = { pts, kmh: run.lv.kmh, L: run.lv.L };
+  if (run.first && run.mode !== 'practice') { run.first = false; if (pts === 6) run.score += 6 * run.start; }
+  if (run.mode !== 'practice') run.score += pts;
+  run.buoys = Math.floor(run.score);
 }
 // one chance per run: restart this set from the entry gate (a rewarded ad in the Play Store version)
 function offerContinue(e) {
@@ -1059,7 +1067,7 @@ function playAd(done) {
   const t = setInterval(() => { n--; $('#adT').textContent = n > 0 ? `Reward in ${n}` : 'Done'; if (n <= 0) { clearInterval(t); showScreen(null); done(); } }, 1000);
 }
 function continueRun() {
-  run.continued = true; run.score = run.snapScore; run.buoys = run.snapBuoys;
+  run.continued = true; run.score = run.snapScore; run.buoys = run.snapBuoys; run.first = run.snapFirst;
   const off = sim.off;
   startPass(off);
   state = 'countdown'; let n = 3;
@@ -1074,10 +1082,9 @@ function commitRun() {
   SAVE.coins += run.buoys; SAVE.buoysTotal += run.buoys;
   if (run.buoys) give('first');
   if (SAVE.buoysTotal >= 100) give('b100');
-  if (run.level >= RULES.SUPER_FROM) give('super');
-  if (run.level >= RULES.ENDLESS_FROM) { give('endless'); SAVE.bestEndless = Math.max(SAVE.bestEndless, sim.done); }
+  if (run.lastPass && run.lastPass.L <= 10.25 && run.lastPass.pts === 6) give('super');
   run.newBest = run.score > SAVE.best; if (run.newBest) SAVE.best = run.score;
-  SAVE.history.unshift({ t: Date.now(), score: run.score, pass: run.level + 1, kmh: run.lv.kmh, L: run.lv.L, buoys: sim.done, cont: run.continued, why: sim.fail?.title || '' });
+  SAVE.history.unshift({ t: Date.now(), score: run.score, pass: run.level + 1, kmh: run.lv.kmh, L: run.lv.L, buoys: sim.score, cont: run.continued, why: sim.fail?.title || '' });
   SAVE.history.length = Math.min(SAVE.history.length, 30);
   persist();
 }
@@ -1085,9 +1092,9 @@ function showResult(e, practice) {
   commitRun();
   state = 'result'; audio.set('menu'); hud(false);
   const lv = run.lv, crash = sim.crash && sim.crash.type !== 'let_go' ? CRASHES[sim.crash.type] : null;
-  const detail = `Pass ${run.level + 1}: ${sim.done} ${sim.done === 1 ? 'buoy' : 'buoys'} at ${lv.kmh} km/h, ${lv.L} m rope`;
+  const detail = `Last pass: <b>${quarters(sim.score)} @ ${lv.kmh} km/h / ${lv.L.toFixed(2)} m</b> (${RULES.OFF[lv.L] || ''})`;
   const tag = run.mode === 'custom' ? '<div class="r-cat">Custom game · not ranked</div>' : run.mode === 'practice' ? '<div class="r-cat">Practice · not ranked</div>' : '';
-  const scoreBlock = run.mode === 'main' ? `<h1 class="r-dist">${num(run.score)}</h1><div class="r-sub">${run.newBest ? '<span class="r-pb">NEW BEST!</span>' : 'Best: ' + num(SAVE.best)}${run.continued ? ' · used a continue' : ''}</div><div class="chips"><span class="chip gold">+${run.buoys} coins</span><span class="chip dim">${num(SAVE.coins)} coins</span></div>` : run.mode === 'custom' ? `<h1 class="r-dist">${num(run.score)}</h1>` : '';
+  const scoreBlock = run.mode === 'main' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1><div class="r-sub">counted from 49 km/h / 18.25 m · ${run.newBest ? '<span class="r-pb">NEW BEST!</span>' : 'Best: ' + quarters(SAVE.best)}${run.continued ? ' · used a continue' : ''}</div><div class="chips"><span class="chip gold">+${run.buoys} coins</span><span class="chip dim">${num(SAVE.coins)} coins</span></div>` : run.mode === 'custom' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1>` : '';
   panelIn('#result', `<div class="panel result-panel">${tag}<div class="r-cat">${crash ? 'Fall' : 'Run over'}</div><h1 class="r-crash">${e.title}</h1>
     <p class="r-why">${e.why || ''}</p>${crash ? `<p class="r-sub"><b>Fix:</b> ${crash.fix}</p>` : ''}<p class="r-sub">${detail}</p>${scoreBlock}
     <div class="btns"><button class="primary" id="rNext">${practice ? 'Try again' : 'Play again'} <kbd>R</kbd></button><button id="rReplay">Replay <kbd>V</kbd></button><button id="rMenu">Menu</button></div></div>`);
@@ -1255,9 +1262,9 @@ function lerpSnap(a, b, k) {
 function updateHudStatic() {
   if (!run || !run.lv) return;
   const lv = run.lv;
-  $('#hudMode').textContent = run.mode === 'main' ? (lv.endless ? 'ENDLESS' : lv.superhuman ? 'SUPERHUMAN' : `PASS ${run.level + 1}`) : run.mode === 'custom' ? 'CUSTOM · NOT RANKED' : run.watch ? 'AUTOPILOT' : `PRACTICE · PASS ${run.level + 1}`;
-  $('#hudSetup').textContent = `${lv.kmh} km/h · ${lv.L} m rope · ${DIFF_NAMES[SAVE.settings.difficulty]}`;
-  $('#hudRight').innerHTML = run.mode === 'practice' ? `<b>${sim ? sim.done : 0}</b><span>buoys</span>` : `<b>${num(run.score)}</b><span>${run.mode === 'main' ? 'best ' + num(Math.max(SAVE.best, run.score)) : 'score'}</span>`;
+  $('#hudMode').textContent = run.mode === 'main' ? `PASS ${run.level + 1} / ${RULES.LADDER.length}` : run.mode === 'custom' ? 'CUSTOM · NOT RANKED' : run.watch ? 'AUTOPILOT' : `PRACTICE · PASS ${run.level + 1}`;
+  $('#hudSetup').textContent = `${lv.kmh} km/h · ${lv.L.toFixed(2)} m (${RULES.OFF[lv.L] || 'custom'}) · ${DIFF_NAMES[SAVE.settings.difficulty]}`;
+  $('#hudRight').innerHTML = run.mode === 'practice' ? `<b>${quarters(sim ? sim.score : 0)}</b><span>this pass</span>` : `<b>${quarters(run.score + (sim && run.passAdded !== sim ? sim.score : 0))}</b><span>${run.mode === 'main' ? 'buoys · best ' + quarters(Math.max(SAVE.best, run.score)) : 'buoys'}</span>`;
 }
 const DIFF_NAMES = { assisted: 'Assisted', standard: 'Standard', pro: 'Pro' };
 let msgTimer = 0;
@@ -1273,7 +1280,7 @@ function updateHud() {
   $('#hudSpeed').textContent = (sp * sim.show).toFixed(0); // the boat runs 10 km/h faster than shown
   // course strip: gate · 6 buoys · gate
   const dots = $('#strip').children, st = sim.status;
-  for (let i = 0; i < 6; i++) { const d = dots[i + 1]; d.className = 'b ' + (buoySide(i) > 0 ? 'r ' : 'l ') + (st[i] === 1 ? 'ok' : st[i] === 2 ? 'miss' : sim.ev === i + 1 && sim.phase === 'ski' ? 'next' : ''); }
+  for (let i = 0; i < 6; i++) { const d = dots[i + 1]; d.className = 'b ' + (buoySide(i) > 0 ? 'r ' : 'l ') + (st[i] === 1 ? 'ok' : st[i] === 3 ? 'part' : st[i] === 2 ? 'miss' : sim.ev === i + 1 && sim.phase === 'ski' ? 'next' : ''); }
   const gateOn = sim.gateX === sim.off; dots[0].className = 'g ' + (!gateOn ? 'off' : sim.ev > 0 ? 'ok' : sim.phase === 'ski' ? 'next' : '');
   dots[7].className = 'g ' + (sim.endless ? 'off' : sim.result?.clean ? 'ok' : sim.ev === 7 ? 'next' : '');
   // next target arrow
@@ -1312,7 +1319,7 @@ function toMenu() {
 function togglePause(force) {
   if (state === 'play' || state === 'between') {
     state = 'paused'; hud(false);
-    panelIn('#pause', `<div class="panel small"><h2>Paused</h2><p class="note">${run.lv.endless ? 'Endless · ' + sim.done + ' buoys' : `Pass ${run.level + 1} · ${sim.done}/6 buoys`}</p><div class="btns col"><button class="primary" id="pRes">Resume</button>${run.mode === 'practice' ? '<button id="pRet">Restart pass</button>' : ''}<button id="pSet">Settings</button><button id="pMenu">Quit to menu</button></div></div>`);
+    panelIn('#pause', `<div class="panel small"><h2>Paused</h2><p class="note">Pass ${run.level + 1} · ${quarters(sim.score)}/6 buoys</p><div class="btns col"><button class="primary" id="pRes">Resume</button>${run.mode === 'practice' ? '<button id="pRet">Restart pass</button>' : ''}<button id="pSet">Settings</button><button id="pMenu">Quit to menu</button></div></div>`);
     $('#pRes').onclick = () => togglePause(); if ($('#pRet')) $('#pRet').onclick = () => startPass();
     $('#pSet').onclick = () => openSettings(true); $('#pMenu').onclick = () => { if (run.mode === 'main' && run.score) commitRun(); toMenu(); };
     audio.set('off');
@@ -1322,11 +1329,11 @@ function renderMain() {
   const S = SAVE;
   $('#menu').innerHTML = `<div class="brand"><div class="logo">BUOY<span>/</span>LINE</div><div class="tag">Waterski Slalom</div><div class="club">By Poti Lake Club</div></div>
   <div class="menu-col">
-    ${[['play', 'Play', S.best ? 'Best ' + num(S.best) : 'The slalom ladder'], ['practice', 'Practice', 'Any pass · retry'], ['custom', 'Custom game', 'Your speed & rope'], ['equip', 'Equipment', num(S.coins) + ' coins'], ['records', 'Records', ''], ['how', 'How to play', ''], ['set', 'Settings', '']].map(([id, n, s]) => `<button class="mbtn" id="m_${id}"><b>${n}</b><span>${s}</span></button>`).join('')}
+    ${[['play', 'Play', S.best ? 'Best ' + quarters(S.best) + ' buoys' : 'IWWF slalom ladder'], ['practice', 'Practice', 'Any pass · retry'], ['custom', 'Custom game', 'Your speed & rope'], ['equip', 'Equipment', num(S.coins) + ' coins'], ['records', 'Records', ''], ['how', 'How to play', ''], ['set', 'Settings', '']].map(([id, n, s]) => `<button class="mbtn" id="m_${id}"><b>${n}</b><span>${s}</span></button>`).join('')}
   </div>
-  <div class="profile"><div class="lvl">${S.bestPass ? 'P' + S.bestPass : 'NEW'}</div><div><b>Melo</b><small>${S.cleanPasses} clean passes · ${num(S.buoysTotal)} buoys</small><div class="rules-mini">Entry gate → round all 6 red buoys on the outside → exit gate. Rope shortens, then Superhuman: +10 km/h a pass. At 108 km/h: Endless.</div></div></div>
+  <div class="profile"><div class="lvl">${S.bestPass ? 'P' + S.bestPass : 'NEW'}</div><div><b>Melo</b><small>${S.cleanPasses} clean passes · ${num(S.buoysTotal)} buoys</small><div class="rules-mini">IWWF Rule 8: entry gate → round all 6 buoys → exit gate. 49→58 km/h, then the rope shortens loop by loop to 9.50 m.</div></div></div>
   <div class="hint-keys">← → or A/D swing · ↑/↓ balance · C camera · H HUD · Esc pause</div>`;
-  $('#m_play').onclick = () => { if (!SAVE.settings.tut) return openHow(true); newRun('main'); };
+  $('#m_play').onclick = () => { if (!SAVE.settings.tut) return openHow(true); openStart(); };
   $('#m_practice').onclick = openPractice; $('#m_custom').onclick = openCustom; $('#m_equip').onclick = openEquip;
   $('#m_records').onclick = openRecords; $('#m_how').onclick = () => openHow(false); $('#m_set').onclick = () => openSettings(false);
 }
@@ -1340,17 +1347,27 @@ function bindSeg(id, cb) { document.querySelectorAll(`#${id} button`).forEach(b 
 function openHow(thenPlay) {
   panel('How to play', `<ol class="howto">
     <li><b>Hold left or right</b> (← →, A/D, or drag on the screen) to swing out to that side. Let go and the rope pulls you back to the middle.</li>
-    <li><b>Pass between the two orange entry-gate buoys.</b> On short ropes, swing out to the left first, then cut right through the gate.</li>
-    <li><b>Go round each red buoy on the outside</b> – right, left, right… Switch sides as soon as you pass one.</li>
-    <li><b>Come back through the exit gate.</b> Each pass the rope gets shorter; then the Superhuman zone adds 10 km/h a pass. At 108 km/h it's Endless.</li>
+    <li><b>Entry gate:</b> your ski must pass inside both red gate buoys (1.25 m each side of the middle). On short ropes, swing out left first, then cut right through the gate.</li>
+    <li><b>Each buoy is scored in quarters</b> (IWWF Rule 8.09): ¼ for going round it on the outside, ½ for coming back inside the buoy line, 1 for crossing the yellow boat-guide line with a tight rope before the next buoy. Riding over a buoy or passing inside it ends the pass.</li>
+    <li><b>Hold into the buoy</b> to stretch out and lean – the shorter the rope, the more body you need.</li>
+    <li><b>Exit gate:</b> through it = 6 and the next pass. Outside it on the right = 6 but the run ends; on the left = 5½.</li>
+    <li><b>The ladder:</b> 49 → 52 → 55 → 58 km/h, then the rope shortens: 16, 14.25, 13, 12, 11.25, 10.75, 10.25, 9.75, 9.50 m. Your score is the buoys counted from the start. You may start further up the ladder – the skipped passes count 6 each if your first pass is clean.</li>
     <li><b>Balance:</b> the rope load and the wakes push you forward and back. Hold ↑/↓ (or drag up/down) to keep the white mark in the middle. On Pro you must do it yourself.</li>
   </ol><p class="note">Change the camera with 🎥 or C – try Skier POV, Boat, Judges tower and End course.</p>
   <div class="btns"><button class="primary big" id="hGo">${thenPlay ? 'Got it – play' : 'Got it'}</button></div>`);
   $('#hGo').onclick = () => { SAVE.settings.tut = true; persist(); if (thenPlay) newRun('main'); else toMenuPanel(); };
 }
+let startPass0 = 0;
+function openStart() {
+  panel('Starting pass', `<p class="note">IWWF Rule 8.01: you may start further up the ladder. Skipped passes count 6 buoys each if your first pass is clean (8.11).</p>
+    ${seg('stLv', RULES.LADDER.map((l, i) => [i, `${l.kmh} · ${l.L.toFixed(2)}`]), startPass0)}
+    <div class="btns"><button class="primary big" id="stGo">Start</button></div>`);
+  bindSeg('stLv', v => startPass0 = +v);
+  $('#stGo').onclick = () => newRun('main', { level: startPass0 });
+}
 let practice = { level: 0, watch: false };
 function openPractice() {
-  const opts = Array.from({ length: 9 }, (_, i) => { const l = mainLevel(i); return [i, `${i + 1}: ${l.kmh} km/h · ${l.L} m`]; });
+  const opts = RULES.LADDER.map((l, i) => [i, `${l.kmh} · ${l.L.toFixed(2)}`]);
   panel('Practice', `<label>Pass</label>${seg('prLv', opts, practice.level)}
     <label>Difficulty</label>${seg('prDiff', [['assisted', 'Assisted'], ['standard', 'Standard'], ['pro', 'Pro']], SAVE.settings.difficulty)}
     <p class="note">Practice any pass of the ladder as often as you like. Nothing is ranked and no coins are paid.</p>
@@ -1388,10 +1405,10 @@ function openEquip() {
 }
 function openRecords() {
   const S = SAVE;
-  const hist = S.history.slice(0, 12).map(h => `<tr><td>${new Date(h.t).toLocaleDateString()}</td><td>Pass ${h.pass} · ${h.kmh}/${h.L}</td><td>${h.why}</td><td><b>${num(h.score)}</b></td></tr>`).join('');
+  const hist = S.history.slice(0, 12).map(h => `<tr><td>${new Date(h.t).toLocaleDateString()}</td><td>Pass ${h.pass} · ${h.kmh}/${h.L}</td><td>${h.why}</td><td><b>${quarters(h.score)}</b></td></tr>`).join('');
   const ach = Object.entries(ACH).map(([k, a]) => `<span class="chip ${S.ach[k] ? '' : 'dim'}">${S.ach[k] ? '🏅' : '🔒'} ${a}</span>`).join(' ');
   const falls = Object.entries(S.crashes).map(([k, n]) => `<tr><td>${CRASHES[k]?.name || k}</td><td>${n}</td></tr>`).join('');
-  panel('Records', `<div class="stats"><div><b>${num(S.best)}</b><span>best score</span></div><div><b>${S.bestPass || '–'}</b><span>furthest pass</span></div><div><b>${S.cleanPasses}</b><span>clean passes</span></div><div><b>${num(S.buoysTotal)}</b><span>buoys</span></div></div>
+  panel('Records', `<div class="stats"><div><b>${quarters(S.best)}</b><span>best (buoys)</span></div><div><b>${S.bestPass || '–'}</b><span>furthest pass</span></div><div><b>${S.cleanPasses}</b><span>clean passes</span></div><div><b>${num(S.buoysTotal)}</b><span>buoys</span></div></div>
     <div class="grid2"><div><label>Recent runs</label><table>${hist || '<tr><td class="note">No runs yet</td></tr>'}</table></div>
     <div><label>Achievements</label><div>${ach}</div><label>Falls</label><table>${falls || '<tr><td class="note">None yet</td></tr>'}</table>${S.bestEndless ? `<label>Endless</label><p>${S.bestEndless} buoys</p>` : ''}</div></div>`);
 }
