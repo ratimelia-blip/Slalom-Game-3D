@@ -1224,7 +1224,7 @@ function updateHud() {
   const s = sim.s, mode = SAVE.settings.hud;
   $('#hud').dataset.mode = mode;
   const sp = (sim.rag ? Math.hypot(...sim.rag.velocity(2, 1 / 120)) : Math.hypot(s.vx, s.vz)) * 3.6;
-  $('#hudSpeed').textContent = sp.toFixed(0);
+  $('#hudSpeed').textContent = (sp * sim.show).toFixed(0); // the boat runs 10 km/h faster than shown
   // course strip: gate · 6 buoys · gate
   const dots = $('#strip').children, st = sim.status;
   for (let i = 0; i < 6; i++) { const d = dots[i + 1]; d.className = 'b ' + (buoySide(i) > 0 ? 'r ' : 'l ') + (st[i] === 1 ? 'ok' : st[i] === 2 ? 'miss' : sim.ev === i + 1 && sim.phase === 'ski' ? 'next' : ''); }

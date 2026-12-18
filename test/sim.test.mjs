@@ -43,3 +43,13 @@ test('pro: ignoring balance eventually pulls you over', () => {
   while (sim.phase !== 'done' && sim.t < 40) { const inp = p(sim); inp.pitch = 0; sim.step(1 / 120, inp); }
   assert.equal(sim.crash?.type, 'pulled_over');
 });
+
+test('boat really runs 10 km/h faster than shown', () => {
+  const sim = new SlalomSim({ kmh: 58, L: 18.25 });
+  assert.equal(Math.round(sim.vb * 3.6), 68); assert.equal(sim.kmh, 58);
+});
+
+test('you must lean into the buoy: cutting away too early misses on a short rope', () => {
+  const sim = runPass({ kmh: 58, L: 10.75, seed: 1 }, { coast: 0, early: 1.5, margin: -0.5, roomy: 99 });
+  assert.ok(!sim.result?.clean);
+});

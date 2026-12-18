@@ -231,10 +231,11 @@ export class RopeSim {
 // balance, wake bumps, falls and the ragdoll.
 // ---------------------------------------------------------------------------
 const NREF = 58 / 3.6;
-export const PHYS = { accel: 34, side: 1.1, reach: 2.5, cw: 0.9, home: 2.2, centre: 0.7 };
+export const PHYS = { boost: 10, bodyMin: 1.0, accel: 34, side: 1.1, reach: 2.5, cw: 0.9, home: 2.2, centre: 0.7 };
 export class SlalomSim {
   constructor(o = {}) {
-    this.kmh = o.kmh || 58; this.vb = this.kmh / 3.6; this.L = o.L || 18.25; this.Lr = this.L + PHYS.reach;
+    this.kmh = o.kmh || 58; this.vb = (this.kmh + PHYS.boost) / 3.6; this.L = o.L || 18.25; this.Lr = this.L + PHYS.reach;
+    this.show = this.kmh / (this.kmh + PHYS.boost); // the boat really runs PHYS.boost km/h faster than shown; speeds on screen are scaled by this
     this.K = Math.max(1, this.vb / NREF);
     this.endless = !!o.endless;
     this.diff = DIFFICULTY[o.difficulty || 'standard'];
@@ -247,7 +248,7 @@ export class SlalomSim {
     const s = this.s = {
       x: 0, y: 0, z: 0, vx: this.vb, vy: 0, vz: 0, ax: 0, az: 0,
       yaw: 0, torsoYaw: 0, roll: 0, rollReq: 0, pitch: 0.04, stance: 0, crouch: 0.5, reach: 0, oneHand: 0,
-      tension: 0, dT: 0, handle: true, bounce: 0, balBucket: 0,
+      tension: 0, dT: 0, handle: true, bounce: 0, balBucket: 0, lean: 0,
     };
     s.x = this.boat.x - 1.2 - this.L;
     this.phase = 'ski';
@@ -260,12 +261,14 @@ export class SlalomSim {
     for (const q of this.ropeSim.o) q[0] -= this.vb / 120;
   }
   get speed() { const s = this.s; return Math.hypot(s.vx, s.vy, s.vz); }
-  get maxZ() { return 0.98 * this.Lr; }
+  // reach past the rope end: arms + body. Only bodyMin is free – the rest comes from leaning out (s.lean)
+  get reachNow() { return this.L + PHYS.bodyMin + (PHYS.reach - PHYS.bodyMin) * this.s.lean; }
+  get maxZ() { return 0.98 * this.reachNow; }
   event(type, data = {}) { this.events.push({ ...data, type, t: this.t }); }
   pylon() { return [this.boat.x - 0.3, 1.25, 0]; }
   pose() {
     const s = this.s;
-    return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, torsoYaw: s.torsoYaw, pitch: s.pitch, roll: clamp(s.roll, -1.08, 1.08), lean: clamp(s.stance * 0.8 + 0.1, -1, 1), crouch: s.crouch, reach: s.reach, oneHand: s.oneHand, oneSide: s.oneSide || 1, armsOut: s.handle ? 0 : 0.8 };
+    return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, torsoYaw: s.torsoYaw, pitch: s.pitch, roll: clamp(s.roll, -1.4, 1.4), lean: clamp(s.stance * 0.8 + 0.1, -1, 1), crouch: s.crouch, reach: s.reach, oneHand: s.oneHand, oneSide: s.oneSide || 1, armsOut: s.handle ? 0 : 0.8 };
   }
   handlePoint() {
     if (this.rag) { const P = this.rag.p; return [(P[7][0] + P[8][0]) / 2, (P[7][1] + P[8][1]) / 2, (P[7][2] + P[8][2]) / 2]; }
@@ -290,17 +293,20 @@ export class SlalomSim {
     // ---- lateral motion (2D game model) ----
     let d = clamp(inp.steer || 0, -1, 1); if (Math.abs(d) < 0.12) d = 0;
     if (D.steerHelp && d) d = Math.sign(d) * Math.max(Math.abs(d), D.steerHelp + (1 - D.steerHelp) * Math.abs(d));
+    // lean out: builds while you keep holding toward the side you are on, fades when you let go or turn back
+    const out = d * Math.sign(s.z) > 0 && Math.abs(s.z) > 0.45 * this.L;
+    s.lean = clamp(s.lean + (out ? 2.2 : -0.9) * dt * K, 0, 1);
     const vmax = PHYS.side * v, maxZ = this.maxZ;
     const fwdBad = clamp(s.stance - 0.3, 0, 1), backBad = clamp(-s.stance - 0.6, 0, 1); // off-balance skiers cut weaker
-    const A = PHYS.accel * (1 - 0.45 * fwdBad - 0.3 * backBad);
+    const A = PHYS.accel * Math.max(1, (v / (100 / 3.6)) ** 2) * (1 - 0.45 * fwdBad - 0.3 * backBad); // above 100 km/h the superhuman body gets stronger
     const pvz = s.vz, pvx = s.vx;
     if (d) { const dv = d * vmax - s.vz; s.vz += clamp(dv, -A * dt, A * dt); }
     else s.vz += (-s.vz * PHYS.home - s.z * PHYS.centre) * dt;
     if (s.z * s.vz > 0) { const cap = vmax * Math.sqrt(Math.max(0, (maxZ - Math.abs(s.z)) / (0.3 * maxZ))); if (Math.abs(s.vz) > cap) s.vz = Math.sign(s.vz) * cap; }
     const pz = s.z, px = s.x;
     s.z += s.vz * dt;
-    if (Math.abs(s.z) > maxZ) { s.z = Math.sign(s.z) * maxZ; if (s.vz * s.z > 0) s.vz = 0; }
-    s.x = this.boat.x - 1.2 - Math.sqrt(this.L * this.L - (s.z * this.L / this.Lr) ** 2);
+    if (Math.abs(s.z) > maxZ) { s.z = Math.sign(s.z) * Math.max(maxZ, Math.abs(s.z) - 4 * K * dt); if (s.vz * s.z > 0) s.vz = 0; } // the rope pulls you in as the lean goes
+    s.x = this.boat.x - 1.2 - Math.sqrt(Math.max(0, this.L * this.L - (s.z * this.L / this.Lr) ** 2));
     // body velocity/acceleration are smoothed: the body does not follow the rope-limit kinks instantly
     s.vx = lerp(s.vx, (s.x - px) / dt, Math.min(1, dt * 7 * K));
     s.ax = lerp(s.ax, (s.vx - pvx) / dt, Math.min(1, dt * 7 * K)); s.az = lerp(s.az, (s.vz - pvz) / dt, Math.min(1, dt * 12 * K));
@@ -320,7 +326,9 @@ export class SlalomSim {
     // lean: into the direction you are cutting (stronger with more sideways speed and rope load),
     // and into the new direction as the turn starts – one smooth lean per cut, no double swing
     const ropeSide = clamp((Fx * nx + Fz * nz) / (MASS * G * K * 3), -0.25, 0.25);
-    const req = clamp(1.05 * Math.sign(s.vz) * Math.pow(Math.min(1, Math.abs(s.vz) / vmax), 0.7) + 0.35 * s.az / PHYS.accel + ropeSide * 0, -1.25, 1.25);
+    const cutReq = 1.05 * Math.sign(s.vz) * Math.pow(Math.min(1, Math.abs(s.vz) / vmax), 0.7) + 0.35 * s.az / PHYS.accel;
+    const short = clamp((18.25 - this.L) / 8, 0, 1), ballRoll = -Math.sign(s.z) * (0.85 + 0.55 * short); // 49° on 18.25 m → 80° on 10.25 m
+    const req = clamp(lerp(cutReq, ballRoll, s.lean * clamp(Math.abs(s.z) / maxZ * 1.4 - 0.4, 0, 1)), -1.42, 1.42);
     s.rollReq += (req - s.rollReq) * Math.min(1, dt * 7 * K);
     const rate = 4.2 * D.tol * K;
     s.roll += clamp((s.rollReq - s.roll) / 0.08 * dt, -rate * dt, rate * dt);
@@ -329,7 +337,7 @@ export class SlalomSim {
     // ---- upper body faces the boat; reach out wide, free arm through the turn ----
     const toBoat = Math.atan2(-s.z, Math.max(2, this.boat.x - s.x));
     const wide = clamp((Math.abs(s.z) / maxZ - 0.55) / 0.35, 0, 1);
-    s.reach = lerp(s.reach, cool ? 0 : wide * (s.z * s.vz > -1 ? 1 : 0.4), Math.min(1, dt * 6 * K));
+    s.reach = lerp(s.reach, cool ? 0 : Math.max(s.lean, 0.4 * wide), Math.min(1, dt * 6 * K));
     s.torsoYaw = lerp(s.torsoYaw, lerp(s.yaw, toBoat, 0.6 + 0.3 * s.reach), Math.min(1, dt * 8));
     const turning = wide > 0.5 && s.z * s.az < 0 && Math.abs(s.az) > 8;
     if (s.oneHand < 0.05) s.oneSide = Math.sign(s.z) || 1; // which hand lets go: the one on the buoy side
@@ -470,7 +478,7 @@ export class SlalomSim {
 // holds toward the next buoy, switches after it, aims through the gates.
 // ---------------------------------------------------------------------------
 export function makeAutopilot(p = {}) {
-  const P = { pre: -22, gx: 0.8, early: 0.0, wobble: 0, ...p };
+  const P = { pre: -22, gx: 0.8, early: 1.5, margin: 0.3, roomy: 4, coast: 1, wobble: 0, ...p };
   return (sim) => {
     const s = sim.s, K = sim.K, inp = { steer: 0, pitch: clamp(-s.stance * 1.8 - 0.00004 * s.dT / (K * K * K), -1, 1) };
     if (sim.phase !== 'ski' && sim.phase !== 'cooldown') return inp;
@@ -481,8 +489,8 @@ export function makeAutopilot(p = {}) {
     else if (ev <= 6) {
       const side = buoySide(ev - 1), bx = sim.eventX(ev);
       // switch early once safely outside the buoy line and nearly there
-      const safe = s.z * side > RULES.BX + RULES.PASS_MARGIN + 0.25 && bx - s.x < P.early * v;
-      inp.steer = safe ? -side * 0.6 : side;
+      const safe = s.z * side > RULES.BX + RULES.PASS_MARGIN + P.margin && (bx - s.x < P.early * v || sim.L + PHYS.reach - RULES.BX > P.roomy); // wide enough: start the next cut (long ropes: as soon as you are outside the line)
+      inp.steer = safe ? (P.coast ? 0 : -side * 0.6) : side;
     } else inp.steer = aim(0, sim.eventX(7));
     if (P.wobble) inp.steer = clamp(inp.steer + P.wobble * Math.sin(sim.t * 2.3), -1, 1);
     return inp;
