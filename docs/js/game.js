@@ -1,6 +1,7 @@
 // BUOY/LINE – Waterski Slalom · 3D renderer + game. Built on the RAMP/LINE engine.
 import * as THREE from '../lib/three.module.js';
 import { Sky } from '../lib/Sky.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, quarters, clamp, lerp, D2R } from './sim.js';
 const ENVS = {
   morning:  { name: 'Tournament Lake', elev: 36, az: 55, turb: 3, ray: 1.2, mie: 0.0025, sun: 0xffe0b0, sunI: 2.8, hemiS: 0xbfd4f0, hemiG: 0x45553a, hemiI: 0.85, fog: 0xc8d6e2, horizon: [0.8, 0.85, 0.9], zenith: [0.36, 0.55, 0.84], deep: [0.2, 0.17, 0.1], shallow: [0.36, 0.3, 0.18], shore: [0.2, 0.25, 0.12], chop: 0.9, exp: 0.62 },
@@ -962,7 +963,7 @@ function levelOf(r, i) {
   return mainLevel(i);
 }
 function newRun(mode, opts = {}) {
-  run = { mode, level: opts.level || 0, start: opts.level || 0, first: true, score: 0, buoys: 0, passBuoys0: 0, snapScore: 0, snapBuoys: 0, continued: false, custom: opts.custom || null, env: opts.env || pickEnv(), watch: !!opts.watch };
+  run = { mode, level: opts.level || 0, start: opts.level || 0, first: true, score: 0, buoys: 0, passBuoys0: 0, snapScore: 0, snapBuoys: 0, continued: false, custom: opts.custom || null, env: opts.env || pickEnv(), watch: !!opts.watch, room: opts.room || null };
   buildWorld(run.env);
   world.setLook(lookFromSave());
   startPass();
@@ -1040,7 +1041,7 @@ function onFail(e) {
     if (sim !== id || state !== 'over') return;
     hud(false);
     if (run.mode === 'practice') return showResult(e, true);
-    if (run.mode === 'main') return offerContinue(e);
+    if (run.mode === 'main' && !run.room) return offerContinue(e);
     showResult(e);
   }, sim.crash && sim.crash.type !== 'let_go' ? 2300 : 1500);
 }
@@ -1096,6 +1097,7 @@ function commitRun() {
 }
 function showResult(e, practice) {
   commitRun();
+  if (run.room) return roomSubmit(e);
   state = 'result'; audio.set('menu'); hud(false);
   const lv = run.lv, crash = sim.crash && sim.crash.type !== 'let_go' ? CRASHES[sim.crash.type] : null;
   const detail = `Last pass: <b>${quarters(sim.score)} @ ${lv.kmh} km/h / ${lv.L.toFixed(2)} m</b> (${RULES.OFF[lv.L] || ''})`;
@@ -1335,13 +1337,13 @@ function renderMain() {
   const S = SAVE;
   $('#menu').innerHTML = `<div class="brand"><div class="logo">BUOY<span>/</span>LINE</div><div class="tag">Waterski Slalom</div><div class="club">By Poti Lake Club</div></div>
   <div class="menu-col">
-    ${[['play', 'Play', S.best ? 'Best ' + quarters(S.best) + ' buoys' : 'IWWF slalom ladder'], ['practice', 'Practice', 'Any pass · retry'], ['custom', 'Custom game', 'Your speed & rope'], ['equip', 'Equipment', num(S.coins) + ' coins'], ['records', 'Records', ''], ['how', 'How to play', ''], ['set', 'Settings', '']].map(([id, n, s]) => `<button class="mbtn" id="m_${id}"><b>${n}</b><span>${s}</span></button>`).join('')}
+    ${[['rooms', 'Competition', 'Rooms · 1 v 1 to unlimited'], ['play', 'Play', S.best ? 'Best ' + quarters(S.best) + ' buoys' : 'IWWF slalom ladder'], ['practice', 'Practice', 'Any pass · retry'], ['custom', 'Custom game', 'Your speed & rope'], ['equip', 'Equipment', num(S.coins) + ' coins'], ['records', 'Records', ''], ['how', 'How to play', ''], ['set', 'Settings', '']].map(([id, n, s]) => `<button class="mbtn" id="m_${id}"><b>${n}</b><span>${s}</span></button>`).join('')}
   </div>
   <div class="profile"><div class="lvl">${S.bestPass ? 'P' + S.bestPass : 'NEW'}</div><div><b>Melo</b><small>${S.cleanPasses} clean passes · ${num(S.buoysTotal)} buoys</small><div class="rules-mini">IWWF Rule 8: entry gate → round all 6 buoys → exit gate. 49→58 km/h, then the rope shortens loop by loop to 9.50 m.</div></div></div>
   <div class="hint-keys">← → or A/D swing · ↑/↓ balance · C camera · H HUD · Esc pause</div>`;
   $('#m_play').onclick = () => { if (!SAVE.settings.tut) return openHow(true); openStart(); };
   $('#m_practice').onclick = openPractice; $('#m_custom').onclick = openCustom; $('#m_equip').onclick = openEquip;
-  $('#m_records').onclick = openRecords; $('#m_how').onclick = () => openHow(false); $('#m_set').onclick = () => openSettings(false);
+  $('#m_rooms').onclick = openRooms; $('#m_records').onclick = openRecords; $('#m_how').onclick = () => openHow(false); $('#m_set').onclick = () => openSettings(false);
 }
 function panel(title, body, back = toMenuPanel) {
   panelIn('#panel', `<div class="panel wide"><div class="ph"><button class="back" id="pBack">‹ Back</button><h2>${title}</h2></div><div class="pb">${body}</div></div>`);
@@ -1362,6 +1364,80 @@ function openHow(thenPlay) {
   </ol><p class="note">Change the camera with 🎥 or C – try Skier POV, Boat, Judges tower and End course.</p>
   <div class="btns"><button class="primary big" id="hGo">${thenPlay ? 'Got it – play' : 'Got it'}</button></div>`);
   $('#hGo').onclick = () => { SAVE.settings.tut = true; persist(); if (thenPlay) newRun('main'); else toMenuPanel(); };
+}
+// ---------------------------------------------------------------- online competition rooms (turn-based, like a real tournament)
+// Each skier skis one run of the ladder from the room's starting pass; the room ranks them by IWWF buoy count.
+const ROOM_KEY = 'buoyline.me.v1';
+function me() {
+  let m = null; try { m = JSON.parse(localStorage.getItem(ROOM_KEY)); } catch (e) {}
+  if (!m || !m.id) { const b = crypto.getRandomValues(new Uint8Array(24)); m = { id: crypto.randomUUID(), secret: Array.from(b, x => x.toString(16).padStart(2, '0')).join(''), name: 'Skier' + Math.floor(Math.random() * 900 + 100), rooms: [] }; }
+  return m;
+}
+function saveMe(m) { try { localStorage.setItem(ROOM_KEY, JSON.stringify(m)); } catch (e) {} }
+async function rpc(fn, args) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error('Online rooms are not set up yet.');
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((j && (j.message || j.hint)) || `Server error ${r.status}`);
+  return j;
+}
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+let roomPoll = 0, roomSize = 2;
+function stopPoll() { clearInterval(roomPoll); roomPoll = 0; }
+function openRooms() {
+  stopPoll();
+  const m = me(), sizes = [2, 3, 4, 5, 6, 10, 20, 50];
+  panel('Competition', `<div class="grid2"><div>
+    <label>Your name</label><input id="rmNick" maxlength="20" value="${esc(m.name)}">
+    <label>Create a competition</label><input id="rmName" maxlength="40" value="${esc(m.name)}'s slalom">
+    <label>Skiers</label>${seg('rmSize', [...sizes.map(n => [n, n === 2 ? '1 v 1' : String(n)]), ['0', '∞']], roomSize)}
+    <label>Or exactly <input id="rmN" type="number" min="2" max="1000" inputmode="numeric" style="width:90px"> skiers</label>
+    <label>Starting pass</label>${seg('rmStart', RULES.LADDER.map((l, i) => [i, `${l.kmh} · ${l.L.toFixed(2)}`]), 0)}
+    <p class="note">Full rooms start by themselves. With ∞ the host starts whenever they want.</p>
+    <div class="btns"><button class="primary" id="rmCreate">Create</button></div>
+  </div><div>
+    <label>Join with a code</label><input id="rmCode" maxlength="5" placeholder="ABCDE" style="text-transform:uppercase">
+    <div class="btns"><button class="primary" id="rmJoin">Join</button></div>
+    <label>My rooms</label><div id="rmMine">${m.rooms.length ? m.rooms.slice(0, 8).map(c => `<button class="chip" data-c="${esc(c)}">${esc(c)}</button>`).join(' ') : '<span class="note">None yet</span>'}</div>
+    <p class="note" id="rmErr"></p></div></div>`);
+  let start = 0;
+  bindSeg('rmSize', v => { roomSize = +v; $('#rmN').value = ''; }); bindSeg('rmStart', v => start = +v);
+  const err = t => { $('#rmErr').textContent = t; };
+  const nick = () => { const n = $('#rmNick').value.trim().slice(0, 20) || m.name; m.name = n; saveMe(m); return n; };
+  $('#rmCreate').onclick = async () => {
+    const typed = parseInt($('#rmN').value, 10), size = typed >= 2 ? Math.min(1000, typed) : (roomSize || null);
+    try { const r = await rpc('slalom_create_room', { p_name: $('#rmName').value.trim() || 'Slalom', p_size: size, p_start: start, p_player: m.id, p_secret: m.secret, p_nick: nick() }); remember(r.code); showRoom(r); } catch (e) { err(e.message); }
+  };
+  const join = async code => { try { const r = await rpc('slalom_join_room', { p_code: code, p_player: m.id, p_secret: m.secret, p_nick: nick() }); remember(r.code); showRoom(r); } catch (e) { err(e.message); } };
+  $('#rmJoin').onclick = () => join($('#rmCode').value.trim().toUpperCase());
+  document.querySelectorAll('#rmMine .chip').forEach(b => b.onclick = () => join(b.dataset.c));
+  if (!SUPABASE_URL) err('Online rooms are not set up yet – the server address is missing.');
+}
+function remember(code) { const m = me(); m.rooms = [code, ...m.rooms.filter(c => c !== code)].slice(0, 20); saveMe(m); }
+function showRoom(r) {
+  stopPoll();
+  const m = me(), host = r.host === m.id, mine = r.players.find(p => p.player === m.id), n = r.players.length, lv = mainLevel(r.start_pass);
+  const status = r.status === 'lobby' ? `Waiting for skiers · ${n}${r.size ? ' / ' + r.size : ' (unlimited)'}` : r.status === 'running' ? 'Competition running – everyone skis one run' : 'Finished';
+  const rows = r.players.map((p, i) => `<tr><td>${r.status === 'lobby' ? '' : p.done ? i + 1 : '–'}</td><td>${esc(p.name)}${p.player === r.host ? ' <span class="chip dim">host</span>' : ''}${p.player === m.id ? ' <span class="chip">you</span>' : ''}</td><td><b>${p.done ? quarters(+p.score) : r.status === 'lobby' ? '' : 'skiing…'}</b></td><td class="note">${esc(p.detail || '')}</td></tr>`).join('');
+  panel(`${esc(r.name)} <span class="chip gold">${esc(r.code)}</span>`, `<p class="note">${status} · start ${lv.kmh} km/h / ${lv.L.toFixed(2)} m. Share the code <b>${esc(r.code)}</b> with your friends.</p>
+    <table>${rows}</table>
+    <div class="btns">${r.status === 'running' && mine && !mine.done ? '<button class="primary big" id="rmSki">Ski your run</button>' : ''}
+    ${host && r.status === 'lobby' && n >= 2 ? '<button class="primary" id="rmStartNow">Start now</button>' : ''}${host && r.status === 'running' ? '<button id="rmEnd">End competition</button>' : ''}
+    <button id="rmRefresh">Refresh</button></div><p class="note" id="rmErr"></p>`, openRooms);
+  const act = async (fn) => { try { showRoom(await rpc(fn, { p_code: r.code, p_player: m.id, p_secret: m.secret })); } catch (e) { $('#rmErr').textContent = e.message; } };
+  if ($('#rmStartNow')) $('#rmStartNow').onclick = () => act('slalom_start_room');
+  if ($('#rmEnd')) $('#rmEnd').onclick = () => act('slalom_start_room');
+  if ($('#rmSki')) $('#rmSki').onclick = () => { stopPoll(); newRun('main', { level: r.start_pass, room: r.code }); };
+  const refresh = async () => { try { const x = await rpc('slalom_room', { p_code: r.code }); if (x && JSON.stringify(x) !== JSON.stringify(r)) showRoom(x); } catch (e) {} };
+  $('#rmRefresh').onclick = refresh;
+  if (r.status !== 'finished') roomPoll = setInterval(() => { if ($('#rmRefresh')) refresh(); else stopPoll(); }, 4000);
+}
+async function roomSubmit(e) {
+  state = 'result'; audio.set('menu'); hud(false);
+  const m = me(), lv = run.lv, detail = `${quarters(sim.score)} @ ${lv.kmh}/${lv.L.toFixed(2)}`;
+  panelIn('#result', `<div class="panel small"><div class="r-cat">${esc(e.title)}</div><h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1><p class="note">Sending your score…</p></div>`);
+  try { const r = await rpc('slalom_submit', { p_code: run.room, p_player: m.id, p_secret: m.secret, p_score: run.score, p_detail: detail }); run.room = null; showRoom(r); }
+  catch (err) { panelIn('#result', `<div class="panel small"><h2>Could not send your score</h2><p class="note">${esc(err.message)}</p><div class="btns"><button class="primary" id="rsAgain">Try again</button></div></div>`); $('#rsAgain').onclick = () => roomSubmit(e); }
 }
 let startPass0 = 0;
 function openStart() {

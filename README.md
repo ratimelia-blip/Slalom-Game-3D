@@ -3,7 +3,7 @@
 A 3D waterski **slalom** game by Poti Lake Club, built on the RAMP/LINE (waterski jump) engine:
 same skier, boat, water, rope, spray, ragdoll falls and camera system – now on a slalom course.
 
-**Play in the browser:** https://ratimelia-blip.github.io/wski-slalom/
+**Play in the browser:** https://ratimelia-blip.github.io/Slalom-Game-3D/
 **Android:** every push to `main` builds `BuoyLine.apk` – download it from **Releases**.
 
 ## Rules (unchanged from the 2D Waterski Slalom game)
