@@ -585,40 +585,86 @@ class World {
     const G = new THREE.Group(), r = rnd(7); // identical tiles, so shifting by a tile is seamless
     const grass = this._grass || (this._grass = new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 0.95 }));
     const sand = this._sand || (this._sand = new THREE.MeshStandardMaterial({ color: 0x5b6640, roughness: 1 }));
+    // ---- rolling meadow: fine mesh, gentle bumps, patches of darker / drier grass (vertex colours over the grass texture)
+    const grassV = this._grassV || (this._grassV = new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 0.95, vertexColors: true }));
+    const n2 = (x, z) => Math.sin(x * 0.021 + z * 0.013) * Math.sin(z * 0.027 - x * 0.008) + 0.5 * Math.sin(x * 0.061 + 1.3) * Math.sin(z * 0.053 + 0.7);
+    const groundY = (x, z, side) => { const dz = (z - (side < 0 ? LAKE.zMin - 6 : LAKE.zMax + 6)) * side; const rise = Math.min(16, Math.max(0, dz) ** 2 * 0.00005) * (0.6 + 0.4 * Math.sin(x * 0.013)); return 0.35 + rise + Math.min(1, Math.max(0, dz) / 30) * 0.9 * n2(x, z); };
+    const segX = this.quality === 'low' ? 60 : 140, segZ = this.quality === 'low' ? 40 : 90;
     for (const side of [-1, 1]) {
-      const inner = side < 0 ? LAKE.zMin : LAKE.zMax, outer = inner + side * 700;
-      const g = new THREE.PlaneGeometry(SCN, 700, 24, 24); g.rotateX(-Math.PI / 2);
-      const p = g.attributes.position;
-      for (let i = 0; i < p.count; i++) { const dz = p.getZ(i) * side + 350; p.setY(i, 0.35 + Math.min(16, dz * dz * 0.00005) * (0.6 + 0.4 * Math.sin(p.getX(i) * 0.013 + k))); }
-      g.computeVertexNormals();
-      const m = new THREE.Mesh(g, grass); m.position.set(0, 0, (inner + outer) / 2 + side * 6); m.receiveShadow = true; G.add(m);
+      const inner = side < 0 ? LAKE.zMin : LAKE.zMax, cz = inner + side * 356;
+      const g = new THREE.PlaneGeometry(SCN, 700, segX, segZ); g.rotateX(-Math.PI / 2);
+      const p = g.attributes.position, col = new Float32Array(p.count * 3), Cg = new THREE.Color();
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i) + cz; p.setY(i, groundY(x, z, side));
+        const v = n2(x * 2.3, z * 2.3), dry = Math.max(0, Math.sin(x * 0.009 + z * 0.011) - 0.55);
+        Cg.setRGB(0.8 + 0.18 * v + dry * 0.5, 0.86 + 0.14 * v + dry * 0.25, 0.75 + 0.1 * v); col.set([Cg.r, Cg.g, Cg.b], i * 3);
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals();
+      const m = new THREE.Mesh(g, grassV); m.position.z = cz; m.receiveShadow = true; G.add(m);
       const bg = new THREE.BufferGeometry(); const zA = inner, zB = inner + side * 6;
       bg.setAttribute('position', new THREE.Float32BufferAttribute([-SCN / 2, -0.5, zA, SCN / 2, -0.5, zA, -SCN / 2, 0.36, zB, SCN / 2, 0.36, zB], 3));
       bg.setIndex(side < 0 ? [0, 1, 2, 1, 3, 2] : [0, 2, 1, 1, 2, 3]); bg.computeVertexNormals();
       const beach = new THREE.Mesh(bg, sand); beach.receiveShadow = true; G.add(beach);
     }
-    // trees
-    const nT = this.quality === 'low' ? 260 : this.quality === 'med' ? 520 : 900;
-    const trunkG = new THREE.CylinderGeometry(0.18, 0.28, 3, 5); trunkG.translate(0, 1.5, 0);
-    const pineG = new THREE.ConeGeometry(2.2, 8, 7); pineG.translate(0, 6.5, 0);
-    const leafG = new THREE.IcosahedronGeometry(3, 0); leafG.translate(0, 5.2, 0);
-    const trunks = new THREE.InstancedMesh(trunkG, this._trunkM || (this._trunkM = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 })), nT);
-    const pines = new THREE.InstancedMesh(pineG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), nT);
-    const leafs = new THREE.InstancedMesh(leafG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), nT);
-    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), Sv = new THREE.Vector3(), Pv = new THREE.Vector3(), C = new THREE.Color();
-    let np = 0, nl = 0, nt = 0;
+    // ---- forest: smooth layered pines and round leafy trees, each with its own colour, size and lean
+    const q = this.quality === 'low' ? 0.35 : this.quality === 'med' ? 0.65 : 1;
+    const nT = Math.round(1300 * q);
+    const leafM = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+    const tier = (rad, h, y) => { const c = new THREE.ConeGeometry(rad, h, 14, 1); c.translate(0, y, 0); return c; };
+    const blob = (rad, x, y, z) => { const s = new THREE.IcosahedronGeometry(rad, 2); s.translate(x, y, z); return s; };
+    const parts = {
+      trunk: (() => { const t = new THREE.CylinderGeometry(0.14, 0.3, 4, 8); t.translate(0, 2, 0); return t; })(),
+      p1: tier(2.4, 4.2, 4.2), p2: tier(1.85, 3.8, 6.4), p3: tier(1.2, 3.4, 8.6),
+      l1: blob(2.4, 0, 5.2, 0), l2: blob(1.8, 1.4, 6.1, 0.6), l3: blob(1.7, -1.1, 6.4, -0.8),
+    };
+    const IM = {}; const mats = { trunk: this._trunkM || (this._trunkM = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 })) };
+    for (const k2 in parts) { IM[k2] = new THREE.InstancedMesh(parts[k2], mats[k2] || leafM(), nT); IM[k2].castShadow = k2 !== 'trunk' && this.quality === 'high'; }
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), Sv = new THREE.Vector3(), Pv = new THREE.Vector3(), C = new THREE.Color(), E = new THREE.Euler();
+    const cnt = { trunk: 0, p1: 0, p2: 0, p3: 0, l1: 0, l2: 0, l3: 0 };
+    const put = (k2, c) => { IM[k2].setMatrixAt(cnt[k2], M); if (c) IM[k2].setColorAt(cnt[k2], c); cnt[k2]++; };
     for (let i = 0; i < nT; i++) {
-      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 16 : LAKE.zMax + 16, depth = Math.pow(r(), 1.6) * 320;
+      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 14 : LAKE.zMax + 14, depth = Math.pow(r(), 1.5) * 330;
       const x = (r() - 0.5) * SCN, z = edge + side * depth;
       if (side < 0 && depth < 40 && Math.abs(x - 100) < 75) continue; // grandstand + tower
-      const sc = 0.7 + r() * 0.9;
-      Pv.set(x, 0.3, z); Q.setFromAxisAngle(_Y, r() * 6.28); Sv.set(sc, sc * (0.8 + r() * 0.5), sc);
-      M.compose(Pv, Q, Sv); trunks.setMatrixAt(nt++, M);
-      if (r() < 0.55) { pines.setMatrixAt(np, M); C.setHSL(0.3 + r() * 0.06, 0.32, 0.12 + r() * 0.06); pines.setColorAt(np++, C); }
-      else { leafs.setMatrixAt(nl, M); C.setHSL(0.2 + r() * 0.1, 0.35, 0.15 + r() * 0.08); leafs.setColorAt(nl++, C); }
+      if (n2(x * 0.5, z * 0.5) > 0.9 && depth > 30) continue;        // open glades
+      const sc = (0.6 + r() * 0.9) * (1 + depth / 500);
+      E.set((r() - 0.5) * 0.08, r() * 6.28, (r() - 0.5) * 0.08); Q.setFromEuler(E);
+      Pv.set(x, groundY(x, z, side) - 0.25, z); Sv.set(sc, sc * (0.85 + r() * 0.45), sc);
+      M.compose(Pv, Q, Sv); put('trunk');
+      if (r() < 0.55) { const h = 0.29 + r() * 0.06, l = 0.1 + r() * 0.07; for (const [k2, d] of [['p1', 0], ['p2', 0.02], ['p3', 0.04]]) { C.setHSL(h, 0.38, l + d); put(k2, C); } }
+      else { const h = 0.19 + r() * 0.11, l = 0.15 + r() * 0.09, s2 = 0.35 + r() * 0.15; for (const [k2, d] of [['l1', 0], ['l2', 0.03], ['l3', -0.02]]) { C.setHSL(h + d * 0.5, s2, l + d); put(k2, C); } }
     }
-    pines.count = np; leafs.count = nl; trunks.count = nt;
-    for (const m of [trunks, pines, leafs]) G.add(m);
+    for (const k2 in IM) { IM[k2].count = cnt[k2]; if (IM[k2].instanceColor) IM[k2].instanceColor.needsUpdate = true; G.add(IM[k2]); }
+    // ---- shoreline: reeds at the water's edge, bushes and rocks along the bank
+    const nReed = Math.round(2600 * q), nBush = Math.round(700 * q), nRock = Math.round(160 * q);
+    const reedG = new THREE.ConeGeometry(0.05, 1.6, 4, 1); reedG.translate(0, 0.8, 0);
+    const reeds = new THREE.InstancedMesh(reedG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), nReed);
+    for (let i = 0; i < nReed; i++) {
+      const side = r() < 0.5 ? -1 : 1, x = (r() - 0.5) * SCN; if (side < 0 && Math.abs(x - 100) < 40) { i--; continue; }
+      if (Math.sin(x * 0.05) + Math.sin(x * 0.013 + 2) < -0.4) continue; // reeds grow in clumps
+      const z = (side < 0 ? LAKE.zMin : LAKE.zMax) + side * (0.5 + r() * 6.5), sc = 0.5 + r() * 0.9;
+      E.set((r() - 0.5) * 0.35, r() * 6.28, (r() - 0.5) * 0.35); Q.setFromEuler(E);
+      Pv.set(x, 0.1, z); Sv.set(1, sc, 1); M.compose(Pv, Q, Sv); reeds.setMatrixAt(i, M);
+      C.setHSL(0.17 + r() * 0.06, 0.4, 0.22 + r() * 0.14); reeds.setColorAt(i, C);
+    }
+    G.add(reeds);
+    const bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 2), leafM(), nBush);
+    for (let i = 0; i < nBush; i++) {
+      const side = r() < 0.5 ? -1 : 1, x = (r() - 0.5) * SCN, z = (side < 0 ? LAKE.zMin : LAKE.zMax) + side * (7 + Math.pow(r(), 2) * 60);
+      if (side < 0 && Math.abs(x - 100) < 75 && Math.abs(z - LAKE.zMin) < 40) { M.makeScale(0, 0, 0); bushes.setMatrixAt(i, M); continue; }
+      const sc = 0.6 + r() * 1.3; E.set(0, r() * 6.28, 0); Q.setFromEuler(E);
+      Pv.set(x, groundY(x, z, side) + sc * 0.25, z); Sv.set(sc * (1 + r() * 0.6), sc * (0.55 + r() * 0.3), sc); M.compose(Pv, Q, Sv); bushes.setMatrixAt(i, M);
+      C.setHSL(0.21 + r() * 0.09, 0.4, 0.14 + r() * 0.1); bushes.setColorAt(i, C);
+    }
+    G.add(bushes);
+    const rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.6, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }), nRock);
+    for (let i = 0; i < nRock; i++) {
+      const side = r() < 0.5 ? -1 : 1, x = (r() - 0.5) * SCN, z = (side < 0 ? LAKE.zMin : LAKE.zMax) + side * (r() * 10);
+      const sc = 0.3 + r() * 1.1; E.set(r() * 3, r() * 6.28, r() * 3); Q.setFromEuler(E);
+      Pv.set(x, 0.05, z); Sv.set(sc * (1 + r()), sc * 0.6, sc); M.compose(Pv, Q, Sv); rocks.setMatrixAt(i, M);
+      C.setHSL(0.1, 0.06, 0.32 + r() * 0.2); rocks.setColorAt(i, C);
+    }
+    G.add(rocks);
     // grandstand, crowd, judges' tower beside the middle of the course
     const zS = LAKE.zMin - 12, standM = this._standM || (this._standM = new THREE.MeshStandardMaterial({ color: 0x8d969e, roughness: 0.8 }));
     for (let j = 0; j < 6; j++) { const st = new THREE.Mesh(new THREE.BoxGeometry(70, 0.6, 2), standM); st.position.set(100, 0.6 + j * 0.6, zS - j * 2); st.receiveShadow = true; G.add(st); }
