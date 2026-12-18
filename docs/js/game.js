@@ -1040,7 +1040,7 @@ function onFail(e) {
     if (sim !== id || state !== 'over') return;
     hud(false);
     if (run.mode === 'practice') return showResult(e, true);
-    if (run.mode === 'main' && !run.continued) return offerContinue(e);
+    if (run.mode === 'main') return offerContinue(e);
     showResult(e);
   }, sim.crash && sim.crash.type !== 'let_go' ? 2300 : 1500);
 }
@@ -1053,21 +1053,26 @@ function addPass(pts) {
   run.buoys = Math.floor(run.score);
 }
 // one chance per run: restart this set from the entry gate (a rewarded ad in the Play Store version)
+// after a miss or fall: free retry of the pass (the run is then unranked), or once per run
+// watch a rewarded ad to retry and keep the run ranked. No timer – the player chooses.
 function offerContinue(e) {
   state = 'result'; audio.set('menu');
-  let n = 5;
-  panelIn('#result', `<div class="panel small"><div class="r-cat">${e.title}</div><h2>Continue?</h2><p class="note">One chance per run: restart this set from the entry gate.</p>
-    <div class="btns col"><button class="primary" id="cWatch">▶ Watch ad to continue <b id="cN">5</b></button><button id="cNo">No thanks</button></div></div>`);
-  const t = setInterval(() => { n--; const el = $('#cN'); if (!el) { clearInterval(t); return; } el.textContent = n; if (n <= 0) { clearInterval(t); showResult(e); } }, 1000);
-  $('#cNo').onclick = () => { clearInterval(t); showResult(e); };
-  $('#cWatch').onclick = () => { clearInterval(t); playAd(() => continueRun()); };
+  const ad = !run.continued && !run.unranked;
+  panelIn('#result', `<div class="panel small"><div class="r-cat">${e.title}</div><h2>Go again?</h2>
+    <p class="note">Restart this pass from the entry gate${run.snapScore ? `, keeping the ${quarters(run.snapScore)} buoys from your earlier passes` : ''}.</p>
+    <div class="btns col">${ad ? '<button class="primary" id="cWatch">▶ Watch an ad – stay ranked</button>' : ''}
+    <button ${ad ? '' : 'class="primary"'} id="cRetry">↻ Retry pass – free</button><small class="note">${run.unranked ? 'Practice retry – your ranked score is already saved.' : 'Free retry: your ' + quarters(run.score) + ' buoys so far are saved as your ranked score; the retry itself does not count.'}</small>
+    <button id="cNo">End run</button></div></div>`);
+  $('#cNo').onclick = () => showResult(e);
+  $('#cRetry').onclick = () => { if (!run.unranked) { commitRun(); run.ranked = run.score; run.unranked = true; } continueRun(); }; // ranked score = first try
+  if (ad) $('#cWatch').onclick = () => playAd(() => { run.continued = true; continueRun(); });
 }
 function playAd(done) {
   showScreen('#ad'); let n = 5; $('#adT').textContent = `Reward in ${n}`;
   const t = setInterval(() => { n--; $('#adT').textContent = n > 0 ? `Reward in ${n}` : 'Done'; if (n <= 0) { clearInterval(t); showScreen(null); done(); } }, 1000);
 }
 function continueRun() {
-  run.continued = true; run.score = run.snapScore; run.buoys = run.snapBuoys; run.first = run.snapFirst;
+  run.score = run.snapScore; run.buoys = run.snapBuoys; run.first = run.snapFirst;
   const off = sim.off;
   startPass(off);
   state = 'countdown'; let n = 3;
@@ -1079,6 +1084,7 @@ function commitRun() {
   if (run.committed) return; run.committed = true;
   SAVE.runs++;
   if (run.mode !== 'main') { persist(); return; }
+  if (run.unranked) { persist(); return; } // a free retry was used: nothing counts
   SAVE.coins += run.buoys; SAVE.buoysTotal += run.buoys;
   if (run.buoys) give('first');
   if (SAVE.buoysTotal >= 100) give('b100');
@@ -1094,7 +1100,7 @@ function showResult(e, practice) {
   const lv = run.lv, crash = sim.crash && sim.crash.type !== 'let_go' ? CRASHES[sim.crash.type] : null;
   const detail = `Last pass: <b>${quarters(sim.score)} @ ${lv.kmh} km/h / ${lv.L.toFixed(2)} m</b> (${RULES.OFF[lv.L] || ''})`;
   const tag = run.mode === 'custom' ? '<div class="r-cat">Custom game · not ranked</div>' : run.mode === 'practice' ? '<div class="r-cat">Practice · not ranked</div>' : '';
-  const scoreBlock = run.mode === 'main' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1><div class="r-sub">counted from 49 km/h / 18.25 m · ${run.newBest ? '<span class="r-pb">NEW BEST!</span>' : 'Best: ' + quarters(SAVE.best)}${run.continued ? ' · used a continue' : ''}</div><div class="chips"><span class="chip gold">+${run.buoys} coins</span><span class="chip dim">${num(SAVE.coins)} coins</span></div>` : run.mode === 'custom' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1>` : '';
+  const scoreBlock = run.mode === 'main' && run.unranked ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1><div class="r-sub">Retry run – not ranked. Your ranked score: <b>${quarters(run.ranked ?? 0)}</b> (first try)</div>` : run.mode === 'main' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1><div class="r-sub">counted from 49 km/h / 18.25 m · ${run.newBest ? '<span class="r-pb">NEW BEST!</span>' : 'Best: ' + quarters(SAVE.best)}${run.continued ? ' · used a continue' : ''}</div><div class="chips"><span class="chip gold">+${run.buoys} coins</span><span class="chip dim">${num(SAVE.coins)} coins</span></div>` : run.mode === 'custom' ? `<h1 class="r-dist">${quarters(run.score)} <small>buoys</small></h1>` : '';
   panelIn('#result', `<div class="panel result-panel">${tag}<div class="r-cat">${crash ? 'Fall' : 'Run over'}</div><h1 class="r-crash">${e.title}</h1>
     <p class="r-why">${e.why || ''}</p>${crash ? `<p class="r-sub"><b>Fix:</b> ${crash.fix}</p>` : ''}<p class="r-sub">${detail}</p>${scoreBlock}
     <div class="btns"><button class="primary" id="rNext">${practice ? 'Try again' : 'Play again'} <kbd>R</kbd></button><button id="rReplay">Replay <kbd>V</kbd></button><button id="rMenu">Menu</button></div></div>`);
@@ -1262,7 +1268,7 @@ function lerpSnap(a, b, k) {
 function updateHudStatic() {
   if (!run || !run.lv) return;
   const lv = run.lv;
-  $('#hudMode').textContent = run.mode === 'main' ? `PASS ${run.level + 1} / ${RULES.LADDER.length}` : run.mode === 'custom' ? 'CUSTOM · NOT RANKED' : run.watch ? 'AUTOPILOT' : `PRACTICE · PASS ${run.level + 1}`;
+  $('#hudMode').textContent = run.mode === 'main' ? `PASS ${run.level + 1} / ${RULES.LADDER.length}${run.unranked ? ' · UNRANKED' : ''}` : run.mode === 'custom' ? 'CUSTOM · NOT RANKED' : run.watch ? 'AUTOPILOT' : `PRACTICE · PASS ${run.level + 1}`;
   $('#hudSetup').textContent = `${lv.kmh} km/h · ${lv.L.toFixed(2)} m (${RULES.OFF[lv.L] || 'custom'}) · ${DIFF_NAMES[SAVE.settings.difficulty]}`;
   $('#hudRight').innerHTML = run.mode === 'practice' ? `<b>${quarters(sim ? sim.score : 0)}</b><span>this pass</span>` : `<b>${quarters(run.score + (sim && run.passAdded !== sim ? sim.score : 0))}</b><span>${run.mode === 'main' ? 'buoys · best ' + quarters(Math.max(SAVE.best, run.score)) : 'buoys'}</span>`;
 }
