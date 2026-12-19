@@ -886,7 +886,7 @@ const ITEMS = {
   boat: { classic: { n: 'Classic', cost: 0 }, racer: { n: 'Racer', cost: 300 }, sky: { n: 'Sky', cost: 250 }, camo: { n: 'Camo', cost: 450 }, golden: { n: 'Golden', cost: 800 }, stealth: { n: 'Stealth', ach: 'endless' } },
 };
 const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Clean pass at 10.25 m (39½ off)', endless: 'Run the whole ladder to 9.5 m', b100: '100 buoys in total' };
-const owns = (cat, id) => { const it = ITEMS[cat][id]; return it.cost === 0 || SAVE.own[cat + ':' + id] || (it.ach && SAVE.ach[it.ach]); };
+const owns = (cat, id) => { const it = ITEMS[cat][id]; return SAVE.dev || it.cost === 0 || SAVE.own[cat + ':' + id] || (it.ach && SAVE.ach[it.ach]); };
 const lookFromSave = () => ({ ...SAVE.equip, skin: 1 });
 
 // ---------------------------------------------------------------- renderer + world
@@ -1538,6 +1538,9 @@ function openEquip() {
     if (!owns(cat, id)) { if (SAVE.coins < it.cost) return; SAVE.coins -= it.cost; SAVE.own[cat + ':' + id] = 1; }
     SAVE.equip[cat] = id; persist(); world?.setLook(lookFromSave()); world?.paintBoat(SAVE.equip.boat); openEquip();
   });
+  // developer unlock: tap the coins chip 7 times (stored on this device only)
+  const chip = document.querySelector('.chip.gold'); let taps = 0, tt = 0;
+  if (chip) chip.onclick = () => { clearTimeout(tt); tt = setTimeout(() => taps = 0, 1500); if (++taps < 7) return; SAVE.dev = !SAVE.dev; persist(); toast(SAVE.dev ? 'Developer mode: everything unlocked' : 'Developer mode off'); openEquip(); };
 }
 function openRecords() {
   const S = SAVE;
