@@ -222,9 +222,62 @@ function buildBoat() {
 }
 
 // ---------------------------------------------------------------- skier
-const SUITS = { ocean: [0x123a6b, 0x0c2240], ember: [0xb8361e, 0x3a120c], graphite: [0x2a2e33, 0x15171a], lime: [0x6aa51f, 0x1f3a0c], royal: [0x4a2a8c, 0x1c1236], arctic: [0xd8e2ea, 0x3a4652] };
-const SKIS = { carbon: [0x1a1c20, 0xd0d4d8], race: [0xc81e1e, 0xffffff], arctic: [0xeef2f5, 0x1b5fa8], volt: [0xc8f000, 0x111111], gold: [0xd4a632, 0x222222] };
-const HELMETS = { white: 0xf2f2f2, black: 0x18181a, orange: 0xff6a00, chrome: 0xb8c2cc, blue: 0x1b5fa8 };
+// Equipment skins. p = pattern drawn on a canvas texture, c = colours, v = life-vest colour,
+// m/r = metalness/roughness, e = glow colour. Looks only – never changes the physics.
+const SUITS = {
+  ocean: { p: 'solid', c: ['#14427a', '#0c2240'], v: '#1d2430' },
+  graphite: { p: 'panel', c: ['#2a2e33', '#ff5a1f'], v: '#15171a' },
+  sunset: { p: 'fade', c: ['#ff3d7f', '#ffb13b'], v: '#2b1240' },
+  camo: { p: 'camo', c: ['#0e3b3a', '#39ff88', '#00c2ff'], v: '#0a1f1e' },
+  flames: { p: 'flames', c: ['#16121c', '#ff2a00', '#ffd400'], v: '#16121c' },
+  zebra: { p: 'tiger', c: ['#f4f1ff', '#7b2cff'], v: '#7b2cff' },
+  galaxy: { p: 'galaxy', c: ['#1a0b3d', '#00b3ff'], v: '#0c0620' },
+  holo: { p: 'holo', c: ['#ff6ad5', '#8ef6ff'], v: '#e9e6ff', m: 0.55, r: 0.2 },
+};
+const SKIS = {
+  carbon: { p: 'carbon', c: ['#16181c', '#3a3f47'], b: '#111' },
+  sunset: { p: 'fade', c: ['#ff3d7f', '#ffb13b'], b: '#2b1240' },
+  tiger: { p: 'tiger', c: ['#ff7a00', '#111111'], b: '#111' },
+  wave: { p: 'zigzag', c: ['#00e0ff', '#ffffff'], b: '#0a3d66' },
+  drip: { p: 'drip', c: ['#111111', '#c6ff00'], b: '#c6ff00' },
+  galaxy: { p: 'galaxy', c: ['#2a0b5e', '#ff3dbb'], b: '#14062e' },
+  gold: { p: 'fade', c: ['#fff0a8', '#c9921c'], b: '#1a1a1a', m: 0.85, r: 0.2 },
+};
+const HELMETS = {
+  white: { p: 'solid', c: ['#f2f2f2'] },
+  black: { p: 'solid', c: ['#18181a'], r: 0.6 },
+  checker: { p: 'checker', c: ['#ffffff', '#111111'] },
+  candy: { p: 'fade', c: ['#ff8fd8', '#8f7bff'], m: 0.45, r: 0.15 },
+  neon: { p: 'zigzag', c: ['#121212', '#39ff14'], e: '#39ff14' },
+  chrome: { p: 'holo', c: ['#ff6ad5', '#8ef6ff'], m: 0.9, r: 0.1 },
+};
+const _texCache = {};
+function skinTex(spec, w = 128, h = 128) {
+  const key = JSON.stringify(spec) + w + 'x' + h; if (_texCache[key]) return _texCache[key];
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d'), [a, b, c] = spec.c;
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const fade = (x0, y0, x1, y1, ...cols) => { const gr = g.createLinearGradient(x0, y0, x1, y1); cols.forEach((k, i) => gr.addColorStop(i / (cols.length - 1), k)); return gr; };
+  g.fillStyle = a; g.fillRect(0, 0, w, h);
+  switch (spec.p) {
+    case 'fade': g.fillStyle = fade(0, 0, w * 0.3, h, a, b); g.fillRect(0, 0, w, h); break;
+    case 'panel': g.fillStyle = b; g.fillRect(0, h * 0.44, w, h * 0.06); g.fillRect(w * 0.46, 0, w * 0.04, h); break;
+    case 'carbon': for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) { g.fillStyle = ((x + y) / 4) % 2 ? a : b; g.fillRect(x, y, 4, 4); } break;
+    case 'checker': { const n = 8, sx = w / n, sy = h / n; g.fillStyle = b; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if ((x + y) % 2) g.fillRect(x * sx, y * sy, sx, sy); break; }
+    case 'camo': for (const col of [b, c, b, c]) { g.fillStyle = col; for (let i = 0; i < 9; i++) { g.beginPath(); const x = rnd() * w, y = rnd() * h, r = 6 + rnd() * w * 0.12; for (let k = 0; k <= 10; k++) { const t = k / 10 * Math.PI * 2, rr = r * (0.6 + rnd() * 0.6); g.lineTo(x + Math.cos(t) * rr, y + Math.sin(t) * rr); } g.fill(); } } break;
+    case 'flames': g.fillStyle = fade(0, h, 0, h * 0.2, c, b, a); for (let i = 0; i < 7; i++) { const x = (i + 0.5) * w / 7, tall = h * (0.45 + rnd() * 0.4); g.beginPath(); g.moveTo(x - w / 9, h); g.quadraticCurveTo(x - w / 14, h - tall * 0.5, x + w / 30, h - tall); g.quadraticCurveTo(x + w / 40, h - tall * 0.45, x + w / 9, h); g.fill(); } break;
+    case 'tiger': g.strokeStyle = b; g.lineCap = 'round'; for (let i = 0; i < 9; i++) { const y = (i + 0.5) * h / 9; g.lineWidth = h / 30 + rnd() * h / 25; g.beginPath(); g.moveTo(-4, y); g.bezierCurveTo(w * 0.3, y - h * 0.08, w * 0.6, y + h * 0.08, w * (0.55 + rnd() * 0.5), y + (rnd() - 0.5) * h * 0.1); g.stroke(); } break;
+    case 'zigzag': g.strokeStyle = b; g.lineWidth = Math.max(2, h / 14); g.lineJoin = 'miter'; for (const y0 of [0.3, 0.7]) { g.beginPath(); for (let x = 0; x <= w; x += w / 8) g.lineTo(x, h * y0 + ((x / (w / 8)) % 2 ? -1 : 1) * h * 0.08); g.stroke(); } break;
+    case 'drip': g.fillStyle = b; g.fillRect(0, 0, w, h * 0.18); for (let i = 0; i < 10; i++) { const x = rnd() * w, r = w / 60 + rnd() * w / 50, l = h * (0.2 + rnd() * 0.55); g.fillRect(x - r, 0, r * 2, l); g.beginPath(); g.arc(x, l, r * 1.3, 0, 7); g.fill(); } break;
+    case 'galaxy': g.fillStyle = fade(0, 0, w, h, a, b, a); g.fillRect(0, 0, w, h); for (let i = 0; i < w * h / 90; i++) { g.fillStyle = `rgba(255,255,255,${0.3 + rnd() * 0.7})`; const r = rnd() < 0.1 ? 1.6 : 0.8; g.fillRect(rnd() * w, rnd() * h, r, r); } break;
+    case 'holo': { const gr = g.createLinearGradient(0, 0, w, h); ['#ff6ad5', '#c774e8', '#94d0ff', '#8ef6ff', '#ffe29a', '#ff6ad5'].forEach((k, i, A) => gr.addColorStop(i / (A.length - 1), k)); g.fillStyle = gr; g.fillRect(0, 0, w, h); break; }
+  }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.userData.url = () => cv.toDataURL();
+  return (_texCache[key] = t);
+}
+function dressMat(m, spec, tex) {
+  m.map = tex; m.color.set(0xffffff); m.metalness = spec.m ?? 0.05; m.roughness = spec.r ?? 0.5;
+  m.emissive.set(spec.e || 0x000000); m.emissiveMap = spec.e ? tex : null; m.emissiveIntensity = spec.e ? 0.9 : 1; m.needsUpdate = true;
+}
 const SKINS = [0xe8b896, 0xc98f6b, 0x9b6745, 0x6b4630];
 const BOATS = { classic: [0xf4f6f8, 0x0b3d91], racer: [0xd7261e, 0xf4f4f4], sky: [0x7cc6ff, 0xffffff], stealth: [0x14161a, 0xe23b2e], golden: [0xc99a1c, 0xfff0a8], camo: [0x4b5a2e, 0xa3a46a] };
 
@@ -285,10 +338,10 @@ class SkierModel {
     this.apply(look || {});
   }
   apply(look) {
-    const s = SUITS[look.suit] || SUITS.ocean, k = SKIS[look.skis] || SKIS.carbon;
-    this.mats.suit.color.setHex(s[0]); this.mats.suit2.color.setHex(s[1]);
-    this.mats.ski.color.setHex(k[0]); this.mats.skiTop.color.setHex(k[1]);
-    this.mats.helmet.color.setHex(HELMETS[look.helmet] ?? HELMETS.white);
+    const s = SUITS[look.suit] || SUITS.ocean, k = SKIS[look.skis] || SKIS.carbon, h = HELMETS[look.helmet] || HELMETS.white, st = skinTex(s);
+    dressMat(this.mats.suit, s, st); dressMat(this.mats.suit2, s, st); this.mats.vest.color.set(s.v || '#222831');
+    dressMat(this.mats.skiTop, k, skinTex(k, 256, 32)); this.mats.ski.color.set(k.b); this.mats.ski.metalness = k.m ?? 0.2;
+    dressMat(this.mats.helmet, h, skinTex(h));
     this.mats.skin.color.setHex(SKINS[look.skin ?? 1]);
   }
   setFirstPerson(fp) { this.head.visible = !fp; this.face.visible = !fp; }
@@ -804,7 +857,7 @@ const APP = window.AndroidApp || null; // set by the Android wrapper; absent in 
 
 // ---------------------------------------------------------------- save
 const SAVE_KEY = 'buoyline.save.v1';
-const CAMS = [['chase', 'Chase'], ['helmet', 'Skier POV'], ['boat', 'Boat'], ['side', 'Side'], ['drone', 'Drone'], ['tower', 'Judges tower'], ['end', 'End course']];
+const CAMS = [['chase', 'Chase'], ['drone', 'Drone'], ['helmet', 'Skier POV']];
 const DEFAULT_SAVE = {
   v: 1, best: 0, coins: 0, runs: 0, buoysTotal: 0, cleanPasses: 0, bestPass: 0, bestEndless: 0, crashes: {}, history: [], ach: {},
   own: {}, equip: { suit: 'ocean', skis: 'carbon', helmet: 'white', boat: 'classic' },
@@ -818,6 +871,7 @@ function loadSave() {
   SAVE = deepMerge(structuredClone(DEFAULT_SAVE), raw || {});
   if (!raw && matchMedia('(pointer: coarse)').matches) SAVE.settings.quality = 'med';
   if (!CAMS.some(c => c[0] === SAVE.settings.cam)) SAVE.settings.cam = 'chase';
+  for (const cat in ITEMS) if (!ITEMS[cat][SAVE.equip[cat]]) SAVE.equip[cat] = Object.keys(ITEMS[cat])[0];
   if ((SAVE.v || 1) < 2) { SAVE.best = 0; SAVE.history = []; SAVE.bestPass = 0; SAVE.v = 2; } // scores are IWWF buoy counts since v2
   if (!DIFFICULTY[SAVE.settings.difficulty]) SAVE.settings.difficulty = 'standard';
 }
@@ -826,9 +880,9 @@ function vib(ms) { if (!SAVE.settings.vib) return; try { if (APP && APP.vibrate)
 
 // ---------------------------------------------------------------- equipment (looks only – bought with coins)
 const ITEMS = {
-  skis: { carbon: { n: 'Carbon', cost: 0 }, race: { n: 'Race Red', cost: 0 }, arctic: { n: 'Arctic', cost: 150 }, volt: { n: 'Volt', cost: 300 }, gold: { n: 'Gold Pro', ach: 'endless' } },
-  suit: { ocean: { n: 'Ocean', cost: 0 }, graphite: { n: 'Graphite', cost: 0 }, ember: { n: 'Ember', cost: 150 }, lime: { n: 'Lime', cost: 250 }, royal: { n: 'Royal', cost: 400 }, arctic: { n: 'Arctic', ach: 'super' } },
-  helmet: { white: { n: 'White', cost: 0 }, black: { n: 'Matte Black', cost: 0 }, orange: { n: 'Orange', cost: 120 }, blue: { n: 'Blue', cost: 200 }, chrome: { n: 'Chrome', ach: 'super' } },
+  skis: { carbon: { n: 'Carbon', cost: 0 }, sunset: { n: 'Sunset Fade', cost: 0 }, wave: { n: 'Wave Rider', cost: 120 }, tiger: { n: 'Neon Tiger', cost: 200 }, drip: { n: 'Slime Drip', cost: 300 }, galaxy: { n: 'Galaxy', cost: 450 }, gold: { n: 'Gold Pro', ach: 'endless' } },
+  suit: { ocean: { n: 'Ocean', cost: 0 }, graphite: { n: 'Street', cost: 0 }, sunset: { n: 'Miami Sunset', cost: 150 }, camo: { n: 'Neon Camo', cost: 250 }, zebra: { n: 'Purple Zebra', cost: 300 }, flames: { n: 'Hot Flames', cost: 400 }, galaxy: { n: 'Galaxy', cost: 500 }, holo: { n: 'Hologram', ach: 'super' } },
+  helmet: { white: { n: 'White', cost: 0 }, black: { n: 'Matte Black', cost: 0 }, checker: { n: 'Race Checker', cost: 120 }, candy: { n: 'Candy Pearl', cost: 200 }, neon: { n: 'Neon Glow', cost: 350 }, chrome: { n: 'Holo Chrome', ach: 'super' } },
   boat: { classic: { n: 'Classic', cost: 0 }, racer: { n: 'Racer', cost: 300 }, sky: { n: 'Sky', cost: 250 }, camo: { n: 'Camo', cost: 450 }, golden: { n: 'Golden', cost: 800 }, stealth: { n: 'Stealth', ach: 'endless' } },
 };
 const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Clean pass at 10.25 m (39½ off)', endless: 'Run the whole ladder to 9.5 m', b100: '100 buoys in total' };
@@ -1471,7 +1525,8 @@ function openCustom() {
 }
 function openEquip() {
   const hex = n => '#' + n.toString(16).padStart(6, '0');
-  const sw = { skis: id => `linear-gradient(90deg, ${hex(SKIS[id][0])} 60%, ${hex(SKIS[id][1])} 60%)`, suit: id => hex(SUITS[id][0]), helmet: id => hex(HELMETS[id]), boat: id => `linear-gradient(180deg, ${hex(BOATS[id][0])} 55%, ${hex(BOATS[id][1])} 55%)` };
+  const pic = t => `url(${t.userData.url()}) center/cover`;
+  const sw = { skis: id => pic(skinTex(SKIS[id], 256, 32)), suit: id => pic(skinTex(SUITS[id])), helmet: id => pic(skinTex(HELMETS[id])) + (HELMETS[id].e ? `;box-shadow:0 0 10px ${HELMETS[id].e}` : ''), boat: id => `linear-gradient(180deg, ${hex(BOATS[id][0])} 55%, ${hex(BOATS[id][1])} 55%)` };
   const sec = (cat, title) => `<label>${title}</label><div class="items">${Object.entries(ITEMS[cat]).map(([id, it]) => {
     const own = owns(cat, id), on = SAVE.equip[cat] === id;
     const btn = on ? '<small>Equipped</small>' : own ? '<small>Tap to equip</small>' : it.cost ? `<small>${it.cost} coins</small>` : `<small>🔒 ${ACH[it.ach]}</small>`;
