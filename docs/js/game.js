@@ -1145,8 +1145,8 @@ function commitRun() {
   if (SAVE.buoysTotal >= 100) give('b100');
   if (run.lastPass && run.lastPass.L <= 10.25 && run.lastPass.pts === 6) give('super');
   run.newBest = run.score > SAVE.best; if (run.newBest) SAVE.best = run.score;
-  SAVE.history.unshift({ t: Date.now(), score: run.score, pass: run.level + 1, kmh: run.lv.kmh, L: run.lv.L, buoys: sim.score, cont: run.continued, why: sim.fail?.title || '' });
-  SAVE.history.length = Math.min(SAVE.history.length, 30);
+  SAVE.history.unshift({ t: Date.now(), score: run.score, pass: run.level + 1, kmh: run.lv.kmh, L: run.lv.L, buoys: sim.score, cont: run.continued, room: run.room || '', why: sim.fail?.title || '' });
+  SAVE.history.length = Math.min(SAVE.history.length, 100);
   persist();
 }
 function showResult(e, practice) {
@@ -1542,14 +1542,20 @@ function openEquip() {
   const chip = document.querySelector('.chip.gold'); let taps = 0, tt = 0;
   if (chip) chip.onclick = () => { clearTimeout(tt); tt = setTimeout(() => taps = 0, 1500); if (++taps < 7) return; SAVE.dev = !SAVE.dev; persist(); toast(SAVE.dev ? 'Developer mode: everything unlocked' : 'Developer mode off'); openEquip(); };
 }
+let recFilter = 'recent';
 function openRecords() {
-  const S = SAVE;
-  const hist = S.history.slice(0, 12).map(h => `<tr><td>${new Date(h.t).toLocaleDateString()}</td><td>Pass ${h.pass} · ${h.kmh}/${h.L}</td><td>${h.why}</td><td><b>${quarters(h.score)}</b></td></tr>`).join('');
+  const S = SAVE, day = 864e5, now = Date.now();
+  const F = { recent: ['Recent', h => h, (a, b) => b.t - a.t], best: ['Best', h => h, (a, b) => b.score - a.score || b.t - a.t],
+    week: ['This week', h => now - h.t < 7 * day, (a, b) => b.score - a.score], month: ['This month', h => now - h.t < 30 * day, (a, b) => b.score - a.score],
+    ranked: ['Ranked', h => !h.cont, (a, b) => b.score - a.score], comp: ['Competition', h => h.room, (a, b) => b.t - a.t] };
+  const [, keep, order] = F[recFilter] || F.recent;
+  const hist = S.history.filter(keep).sort(order).slice(0, 12).map(h => `<tr><td>${new Date(h.t).toLocaleDateString()}</td><td>Pass ${h.pass} · ${h.kmh}/${h.L}</td><td>${h.why}</td><td><b>${quarters(h.score)}</b></td></tr>`).join('');
   const ach = Object.entries(ACH).map(([k, a]) => `<span class="chip ${S.ach[k] ? '' : 'dim'}">${S.ach[k] ? '🏅' : '🔒'} ${a}</span>`).join(' ');
   const falls = Object.entries(S.crashes).map(([k, n]) => `<tr><td>${CRASHES[k]?.name || k}</td><td>${n}</td></tr>`).join('');
   panel('Records', `<div class="stats"><div><b>${quarters(S.best)}</b><span>best (buoys)</span></div><div><b>${S.bestPass || '–'}</b><span>furthest pass</span></div><div><b>${S.cleanPasses}</b><span>clean passes</span></div><div><b>${num(S.buoysTotal)}</b><span>buoys</span></div></div>
-    <div class="grid2"><div><label>Recent runs</label><table>${hist || '<tr><td class="note">No runs yet</td></tr>'}</table></div>
+    <div class="grid2"><div><label>Runs</label>${seg('recF', Object.entries(F).map(([k, [l]]) => [k, l]), recFilter)}<table>${hist || '<tr><td class="note">No runs here yet</td></tr>'}</table></div>
     <div><label>Achievements</label><div>${ach}</div><label>Falls</label><table>${falls || '<tr><td class="note">None yet</td></tr>'}</table>${S.bestEndless ? `<label>Endless</label><p>${S.bestEndless} buoys</p>` : ''}</div></div>`);
+  bindSeg('recF', v => { recFilter = v; openRecords(); });
 }
 function openSettings(fromPause) {
   const S = SAVE.settings;
