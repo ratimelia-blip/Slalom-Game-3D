@@ -1,6 +1,7 @@
 // BUOY/LINE – Waterski Slalom · 3D renderer + game. Built on the RAMP/LINE engine.
 import * as THREE from '../lib/three.module.js';
 import { Sky } from '../lib/Sky.js';
+import { GLTFLoader } from '../lib/GLTFLoader.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { RULES, CRASHES, DIFFICULTY, SlalomSim, makeAutopilot, mainLevel, customLevel, buoySide, quarters, clamp, lerp, D2R } from './sim.js';
 const ENVS = {
@@ -296,6 +297,9 @@ function skiGeometry() {
   return g;
 }
 
+const _r = Array.from({ length: 13 }, () => new THREE.Vector3()), _rq = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()];
+let _riderP = null; // the GLB is loaded once and reused by every world (new run = new world)
+const loadRider = () => _riderP || (_riderP = new GLTFLoader().loadAsync('models/rider.glb').then(g => g.scene));
 class SkierModel {
   constructor(look) {
     this.g = new THREE.Group();
@@ -326,6 +330,8 @@ class SkierModel {
     this.face = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), M.skin); this.g.add(this.face);
     this.hands = [new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove), new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove)];
     this.hands.forEach(h => this.g.add(h));
+    this._elb = [new THREE.Vector3(), new THREE.Vector3()];
+    this.classic = () => [...Object.values(this.limbs), this.torso, this.vestStripe, this.hips, this.head, this.face, ...this.hands];
     const sg = skiGeometry();
     // one ski, front binding + rear toe plate, fin underneath
     this.ski = new THREE.Group(); { const grp = this.ski; const sk = new THREE.Mesh(sg, M.ski); sk.castShadow = true; grp.add(sk);
@@ -338,6 +344,7 @@ class SkierModel {
     this.apply(look || {});
   }
   apply(look) {
+    this.useRider = look.rider !== 'classic';
     const s = SUITS[look.suit] || SUITS.ocean, k = SKIS[look.skis] || SKIS.carbon, h = HELMETS[look.helmet] || HELMETS.white, st = skinTex(s);
     dressMat(this.mats.suit, s, st); dressMat(this.mats.suit2, s, st); this.mats.vest.color.set(s.v || '#222831');
     dressMat(this.mats.skiTop, k, skinTex(k, 256, 32)); this.mats.ski.color.set(k.b); this.mats.ski.metalness = k.m ?? 0.2;
@@ -345,6 +352,51 @@ class SkierModel {
     this.mats.skin.color.setHex(SKINS[look.skin ?? 1]);
   }
   setFirstPerson(fp) { this.head.visible = !fp; this.face.visible = !fp; }
+  // ---- 3D rider (rigged GLB): posed every frame from the same 13 sim points as the classic body ----
+  attachRider(scene) {
+    const B = {}; scene.traverse(o => { if (o.isBone) B[o.name] = o; if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
+    const need = ['Hips', 'neck', 'Head', 'head_end', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase'];
+    if (need.some(n => !B[n])) { console.warn('rider: missing bones'); return; }
+    const U = scene.userData; if (!U.s0) { U.s0 = scene.scale.clone(); for (const n in B) B[n].userData.q0 = B[n].quaternion.clone(); }
+    scene.scale.copy(U.s0); scene.position.set(0, 0, 0); scene.quaternion.identity(); for (const n in B) B[n].quaternion.copy(B[n].userData.q0);
+    this.g.add(scene); scene.updateMatrixWorld(true);
+    const wp = n => B[n].getWorldPosition(new THREE.Vector3());
+    const leg = wp('LeftUpLeg').distanceTo(wp('LeftLeg')) + wp('LeftLeg').distanceTo(wp('LeftFoot'));
+    scene.scale.multiplyScalar(0.84 / leg); scene.updateMatrixWorld(true); // same leg length as the sim skier, so the feet stay on the ski
+    const up = wp('Head').sub(wp('Hips')).normalize(), right = wp('RightUpLeg').sub(wp('LeftUpLeg'));
+    right.addScaledVector(up, -right.dot(up)).normalize(); const fwd = new THREE.Vector3().crossVectors(up, right);
+    const len = {}; for (const [a, b] of [['LeftUpLeg', 'LeftLeg'], ['LeftLeg', 'LeftFoot'], ['RightUpLeg', 'RightLeg'], ['RightLeg', 'RightFoot'], ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand']]) len[a] = wp(a).distanceTo(wp(b));
+    const rest = {}; for (const n in B) rest[n] = B[n].quaternion.clone();
+    this.rig = { scene, B, rest, len, restInv: new THREE.Matrix4().makeBasis(fwd, up, right).invert(), baseScale: scene.scale.clone() };
+  }
+  _aim(bone, child, target) { // swing `bone` so `child` points at `target` (keeps the bone's twist)
+    const bw = bone.getWorldPosition(_r[0]), cur = this.rig.B[child].getWorldPosition(_r[1]).sub(bw).normalize(), want = _r[2].copy(target).sub(bw);
+    if (want.lengthSq() < 1e-8) return; want.normalize();
+    const nq = _rq[0].setFromUnitVectors(cur, want).multiply(bone.getWorldQuaternion(_rq[1]));
+    bone.quaternion.copy(bone.parent.getWorldQuaternion(_rq[2]).invert().multiply(nq)); bone.updateMatrixWorld(true);
+  }
+  _ik(a, b, c, target, hint) { // two-bone IK with the model's own bone lengths; `hint` bends the joint toward the sim's knee/elbow
+    const R = this.rig.B[a].getWorldPosition(_r[3]), la = this.rig.len[a], lb = this.rig.len[b];
+    const dv = _r[4].copy(target).sub(R); const d = clamp(dv.length(), 0.05, (la + lb) * 0.999); const n = dv.normalize();
+    const pole = _r[5].copy(hint).sub(R); pole.addScaledVector(n, -pole.dot(n)); if (pole.lengthSq() < 1e-6) pole.set(0, 1, 0); pole.normalize();
+    const ca = clamp((la * la + d * d - lb * lb) / (2 * la * d), -1, 1);
+    const joint = _r[6].copy(R).addScaledVector(n, la * ca).addScaledVector(pole, la * Math.sqrt(1 - ca * ca));
+    const end = _r[7].copy(R).addScaledVector(n, d);
+    this._aim(this.rig.B[a], b, joint); this._aim(this.rig.B[b], c, end);
+  }
+  _poseRider(P, fwd, up, right, sx, elbows) {
+    const { scene, B, rest, restInv } = this.rig;
+    for (const n in B) B[n].quaternion.copy(rest[n]);
+    _m.makeBasis(fwd, up, right).multiply(restInv); scene.quaternion.setFromRotationMatrix(_m); scene.position.set(0, 0, 0); scene.updateMatrixWorld(true);
+    scene.position.add(_r[8].copy(P[2]).sub(B.Hips.getWorldPosition(_r[9]))); scene.updateMatrixWorld(true);
+    this._aim(B.neck, 'head_end', P[0]);
+    const down = _r[10].copy(up).negate();
+    for (const [s, k, f] of [['Left', 3, 5], ['Right', 4, 6]]) {
+      this._ik(s + 'UpLeg', s + 'Leg', s + 'Foot', P[f], P[k]);
+      this._aim(B[s + 'Foot'], s + 'ToeBase', _r[11].copy(B[s + 'Foot'].getWorldPosition(_r[12])).addScaledVector(sx, 0.2).addScaledVector(down, 0.05));
+    }
+    this._ik('LeftArm', 'LeftForeArm', 'LeftHand', P[7], elbows[0]); this._ik('RightArm', 'RightForeArm', 'RightHand', P[8], elbows[1]);
+  }
   update(pts, snap, boatPylon, dt) {
     const V = (i) => _v[i].set(pts[i][0], pts[i][1], pts[i][2]);
     for (let i = 0; i < 13; i++) V(i);
@@ -362,7 +414,7 @@ class SkierModel {
       const s = sh(side).clone(); const h = P[hi];
       const mid = _f.copy(s).add(h).multiplyScalar(0.5).addScaledVector(right, side * 0.08).addScaledVector(up, -0.06);
       const d = s.distanceTo(h); if (d < 0.6) mid.addScaledVector(up, -(0.6 - d) * 0.5);
-      place(uA, s, mid); place(lA, mid, h);
+      place(uA, s, mid); place(lA, mid, h); this._elb[side < 0 ? 0 : 1].copy(mid);
     }
     // torso
     this.torso.position.copy(P[1]).add(P[2]).multiplyScalar(0.5).addScaledVector(up, 0.06);
@@ -380,7 +432,9 @@ class SkierModel {
       const sz = _i.copy(sx).cross(sy).normalize();
       _m.makeBasis(sx, sy, sz);
       this.ski.quaternion.setFromRotationMatrix(_m);
-      this.ski.position.copy(tail).addScaledVector(sx, 0.66).addScaledVector(sy, -0.03); }
+      this.ski.position.copy(tail).addScaledVector(sx, 0.66).addScaledVector(sy, -0.03);
+      const on = !!(this.rig && this.useRider); for (const m of this.classic()) m.visible = !on;
+      if (this.rig) { this.rig.scene.visible = on; if (on) this._poseRider(P, _j.clone(), up.clone(), right.clone(), sx.clone(), this._elb); } }
     // handle
     if (snap.handle) {
       this.handleFree = null;
@@ -617,6 +671,7 @@ class World {
     this.prevCourse.ringM.forEach(m => m.opacity = 0.6); this.prevCourse.turnM.forEach(m => m.emissiveIntensity = 0.3);
     this.boat = buildBoat(); S.add(this.boat);
     this.skier = new SkierModel(opts.look); S.add(this.skier.g);
+    loadRider().then(sc => this.skier.attachRider(sc)).catch(e => console.warn('rider not loaded', e));
     this.rope = new Rope(); S.add(this.rope.mesh);
     this.spray = new Spray(this.quality === 'low' ? 1500 : 4000); S.add(this.spray.points);
     this.trail = []; this.ripples = []; this.ripI = 0;
@@ -860,7 +915,7 @@ const SAVE_KEY = 'buoyline.save.v1';
 const CAMS = [['chase', 'Chase'], ['drone', 'Drone'], ['helmet', 'Skier POV']];
 const DEFAULT_SAVE = {
   v: 1, best: 0, coins: 0, runs: 0, buoysTotal: 0, cleanPasses: 0, bestPass: 0, bestEndless: 0, crashes: {}, history: [], ach: {},
-  own: {}, equip: { suit: 'ocean', skis: 'carbon', helmet: 'white', boat: 'classic' },
+  own: {}, equip: { rider: 'pro', suit: 'ocean', skis: 'carbon', helmet: 'white', boat: 'classic' },
   custom: { kmh: 40, L: 18.25, fixed: false },
   settings: { fov: 100, lens: 0.45, camDist: 1, sens: 0.5, cam: 'chase', motion: true, quality: 'high', hud: 'full', invert: false, difficulty: 'standard', controls: 'stick', music: 0.7, sfx: 1, vib: true, muted: true, tut: false },
 };
@@ -883,6 +938,7 @@ const ITEMS = {
   skis: { carbon: { n: 'Carbon', cost: 0 }, sunset: { n: 'Sunset Fade', cost: 0 }, wave: { n: 'Wave Rider', cost: 120 }, tiger: { n: 'Neon Tiger', cost: 200 }, drip: { n: 'Slime Drip', cost: 300 }, galaxy: { n: 'Galaxy', cost: 450 }, gold: { n: 'Gold Pro', ach: 'endless' } },
   suit: { ocean: { n: 'Ocean', cost: 0 }, graphite: { n: 'Street', cost: 0 }, sunset: { n: 'Miami Sunset', cost: 150 }, camo: { n: 'Neon Camo', cost: 250 }, zebra: { n: 'Purple Zebra', cost: 300 }, flames: { n: 'Hot Flames', cost: 400 }, galaxy: { n: 'Galaxy', cost: 500 }, holo: { n: 'Hologram', ach: 'super' } },
   helmet: { white: { n: 'White', cost: 0 }, black: { n: 'Matte Black', cost: 0 }, checker: { n: 'Race Checker', cost: 120 }, candy: { n: 'Candy Pearl', cost: 200 }, neon: { n: 'Neon Glow', cost: 350 }, chrome: { n: 'Holo Chrome', ach: 'super' } },
+  rider: { pro: { n: 'Pro Rider 3D', cost: 0 }, classic: { n: 'Classic', cost: 0 } },
   boat: { classic: { n: 'Classic', cost: 0 }, racer: { n: 'Racer', cost: 300 }, sky: { n: 'Sky', cost: 250 }, camo: { n: 'Camo', cost: 450 }, golden: { n: 'Golden', cost: 800 }, stealth: { n: 'Stealth', ach: 'endless' } },
 };
 const ACH = { first: 'Make your first buoy', clean: 'Run a clean pass', shortline: 'Clean pass on the 10.75 m rope', super: 'Clean pass at 10.25 m (39½ off)', endless: 'Run the whole ladder to 9.5 m', b100: '100 buoys in total' };
@@ -1526,12 +1582,12 @@ function openCustom() {
 function openEquip() {
   const hex = n => '#' + n.toString(16).padStart(6, '0');
   const pic = t => `url(${t.userData.url()}) center/cover`;
-  const sw = { skis: id => pic(skinTex(SKIS[id], 256, 32)), suit: id => pic(skinTex(SUITS[id])), helmet: id => pic(skinTex(HELMETS[id])) + (HELMETS[id].e ? `;box-shadow:0 0 10px ${HELMETS[id].e}` : ''), boat: id => `linear-gradient(180deg, ${hex(BOATS[id][0])} 55%, ${hex(BOATS[id][1])} 55%)` };
+  const sw = { rider: id => id === 'pro' ? 'linear-gradient(135deg,#ff7a1a,#1b5fa8)' : '#123a6b', skis: id => pic(skinTex(SKIS[id], 256, 32)), suit: id => pic(skinTex(SUITS[id])), helmet: id => pic(skinTex(HELMETS[id])) + (HELMETS[id].e ? `;box-shadow:0 0 10px ${HELMETS[id].e}` : ''), boat: id => `linear-gradient(180deg, ${hex(BOATS[id][0])} 55%, ${hex(BOATS[id][1])} 55%)` };
   const sec = (cat, title) => `<label>${title}</label><div class="items">${Object.entries(ITEMS[cat]).map(([id, it]) => {
     const own = owns(cat, id), on = SAVE.equip[cat] === id;
     const btn = on ? '<small>Equipped</small>' : own ? '<small>Tap to equip</small>' : it.cost ? `<small>${it.cost} coins</small>` : `<small>🔒 ${ACH[it.ach]}</small>`;
     return `<button class="item ${on ? 'on' : ''}" data-c="${cat}" data-id="${id}" ${!own && (!it.cost || SAVE.coins < it.cost) ? 'disabled' : ''}><i style="background:${sw[cat](id)}"></i>${it.n}${btn}</button>`; }).join('')}</div>`;
-  panel(`Equipment <span class="chip gold">${num(SAVE.coins)} coins</span>`, `${sec('skis', 'Slalom ski')}${sec('suit', 'Wetsuit')}${sec('helmet', 'Helmet')}${sec('boat', 'Boat')}
+  panel(`Equipment <span class="chip gold">${num(SAVE.coins)} coins</span>`, `${sec('rider', 'Skier')}${sec('skis', 'Slalom ski')}${sec('suit', 'Wetsuit (Classic skier)')}${sec('helmet', 'Helmet (Classic skier)')}${sec('boat', 'Boat')}
     <p class="note">Earn 1 coin per buoy in the main game. Looks only – never easier.</p>`);
   document.querySelectorAll('.item').forEach(b => b.onclick = () => {
     if (b.disabled) return; const cat = b.dataset.c, id = b.dataset.id, it = ITEMS[cat][id];
