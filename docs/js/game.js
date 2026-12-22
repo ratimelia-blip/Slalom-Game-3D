@@ -351,7 +351,7 @@ class SkierModel {
     dressMat(this.mats.helmet, h, skinTex(h));
     this.mats.skin.color.setHex(SKINS[look.skin ?? 1]);
   }
-  setFirstPerson(fp) { this.head.visible = !fp; this.face.visible = !fp; }
+  setFirstPerson(fp) { this.fp = fp; const on = !!(this.rig && this.useRider); this.head.visible = this.face.visible = !fp && !on; if (this.rig) this.rig.B.Head.scale.setScalar(fp && on ? 0.001 : 1); } // Skier POV: hide the head so it doesn't block the camera
   // ---- 3D rider (rigged GLB): posed every frame from the same 13 sim points as the classic body ----
   attachRider(scene) {
     const B = {}; scene.traverse(o => { if (o.isBone) B[o.name] = o; if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
@@ -389,13 +389,16 @@ class SkierModel {
     for (const n in B) B[n].quaternion.copy(rest[n]);
     _m.makeBasis(fwd, up, right).multiply(restInv); scene.quaternion.setFromRotationMatrix(_m); scene.position.set(0, 0, 0); scene.updateMatrixWorld(true);
     scene.position.add(_r[8].copy(P[2]).sub(B.Hips.getWorldPosition(_r[9]))); scene.updateMatrixWorld(true);
-    this._aim(B.neck, 'head_end', P[0]);
+    this._aim(B.neck, 'head_end', _r[10].copy(B.neck.getWorldPosition(_r[11])).add(_r[12].copy(P[0]).sub(P[1]))); // head follows the sim's chest→head direction (no nodding)
     const down = _r[10].copy(up).negate();
     for (const [s, k, f] of [['Left', 3, 5], ['Right', 4, 6]]) {
       this._ik(s + 'UpLeg', s + 'Leg', s + 'Foot', P[f], P[k]);
       this._aim(B[s + 'Foot'], s + 'ToeBase', _r[11].copy(B[s + 'Foot'].getWorldPosition(_r[12])).addScaledVector(sx, 0.2).addScaledVector(down, 0.05));
     }
-    this._ik('LeftArm', 'LeftForeArm', 'LeftHand', P[7], elbows[0]); this._ik('RightArm', 'RightForeArm', 'RightHand', P[8], elbows[1]);
+    for (const [s, h, e] of [['Left', 7, 0], ['Right', 8, 1]]) { // wrist stops short of the handle so the palm, not the wrist, is on it
+      const sh = B[s + 'Arm'].getWorldPosition(_r[11]), dir = _r[12].copy(P[h]).sub(sh).normalize();
+      this._ik(s + 'Arm', s + 'ForeArm', s + 'Hand', _r[10].copy(P[h]).addScaledVector(dir, -0.075), elbows[e]);
+    }
   }
   update(pts, snap, boatPylon, dt) {
     const V = (i) => _v[i].set(pts[i][0], pts[i][1], pts[i][2]);
@@ -433,7 +436,7 @@ class SkierModel {
       _m.makeBasis(sx, sy, sz);
       this.ski.quaternion.setFromRotationMatrix(_m);
       this.ski.position.copy(tail).addScaledVector(sx, 0.66).addScaledVector(sy, -0.03);
-      const on = !!(this.rig && this.useRider); for (const m of this.classic()) m.visible = !on;
+      const on = !!(this.rig && this.useRider); for (const m of this.classic()) m.visible = !on; if (on || this.fp) this.head.visible = this.face.visible = false;
       if (this.rig) { this.rig.scene.visible = on; if (on) this._poseRider(P, _j.clone(), up.clone(), right.clone(), sx.clone(), this._elb); } }
     // handle
     if (snap.handle) {
@@ -1282,6 +1285,7 @@ function cameraFromSnapshot(snap, mode, dt, fixed) {
     camera.quaternion.slerpQuaternions(camState.fromQuat, camera.quaternion.clone(), e);
     fov = lerp(camState.fromFov, fov, e); k = lerp(camState.fromK, k, e);
   }
+  if (window.__camHook) window.__camHook(camera, snap); // test hook (unused in the game)
   if (camera.position.y < 0.25 && !(mode === 'helmet' && crashing)) camera.position.y = 0.25;
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
   lens.mat.uniforms.uK.value = k;
