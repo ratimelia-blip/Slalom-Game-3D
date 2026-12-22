@@ -331,6 +331,10 @@ class SkierModel {
     this.hands = [new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove), new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove)];
     this.hands.forEach(h => this.g.add(h));
     this._elb = [new THREE.Vector3(), new THREE.Vector3()]; this.eye = new THREE.Vector3();
+    const gm = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.7 });
+    this.fists = [0, 1].map(() => { const f = new THREE.Group(), palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.05, 4, 10), gm), thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.017, 0.035, 3, 6), gm), cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.034, 0.07, 10), gm);
+      palm.rotation.x = Math.PI / 2; thumb.position.set(0.01, -0.035, 0.03); thumb.rotation.x = 0.6; cuff.position.set(-0.075, 0, 0); cuff.rotation.z = Math.PI / 2;
+      [palm, thumb, cuff].forEach(m => { m.castShadow = true; f.add(m); }); f.visible = false; this.g.add(f); return f; });
     this.classic = () => [...Object.values(this.limbs), this.torso, this.vestStripe, this.hips, this.head, this.face, ...this.hands];
     const sg = skiGeometry();
     // one ski, front binding + rear toe plate, fin underneath
@@ -351,13 +355,20 @@ class SkierModel {
     dressMat(this.mats.helmet, h, skinTex(h));
     this.mats.skin.color.setHex(SKINS[look.skin ?? 1]);
   }
-  setFirstPerson(fp) { this.fp = fp; const on = !!(this.rig && this.useRider); this.head.visible = this.face.visible = !fp && !on; if (this.rig) this.rig.B.Head.scale.setScalar(fp && on ? 0.001 : 1); } // Skier POV: hide the head so it doesn't block the camera
+  setFirstPerson(fp) { this.fp = fp; const on = !!(this.rig && this.useRider); this.head.visible = this.face.visible = !fp && !on; if (this.rig) { const U = this.rig.scene.userData; if (U.mesh && U.gBody) U.mesh.geometry = fp && on ? U.gPOV : U.gBody; } } // Skier POV: hide the head so it doesn't block the camera
   // ---- 3D rider (rigged GLB): posed every frame from the same 13 sim points as the classic body ----
   attachRider(scene) {
     const B = {}; scene.traverse(o => { if (o.isBone) B[o.name] = o; if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; } });
     const need = ['Hips', 'neck', 'Head', 'head_end', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase'];
     if (need.some(n => !B[n])) { console.warn('rider: missing bones'); return; }
-    const U = scene.userData; if (!U.s0) { U.s0 = scene.scale.clone(); for (const n in B) B[n].userData.q0 = B[n].quaternion.clone(); }
+    const U = scene.userData; if (!U.s0) { U.s0 = scene.scale.clone(); for (const n in B) B[n].userData.q0 = B[n].quaternion.clone();
+      // two triangle lists: without the bare hands (gloved fists are drawn instead) and, for Skier POV, also without head/neck/chest
+      scene.traverse(o => { if (!o.isSkinnedMesh || U.mesh) return; U.mesh = o; const g = o.geometry, J = g.attributes.skinIndex, W = g.attributes.skinWeight, bones = o.skeleton.bones, idx = g.index.array;
+        const dom = new Array(J.count); for (let v = 0; v < J.count; v++) { let bi = 0, bw = -1; const gw = ['getX', 'getY', 'getZ', 'getW']; for (let k = 0; k < 4; k++) { const w = W[gw[k]](v); if (w > bw) { bw = w; bi = J[gw[k]](v); } } dom[v] = bones[bi]?.name || ''; }
+        const isHand = n => /Hand/.test(n), isTop = n => /^(Spine|Spine01|Spine02|neck|Head|head_end|headfront|LeftShoulder|RightShoulder)$/.test(n);
+        const keep = test => { const out = []; for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (![a, b, c].some(v => test(dom[v]))) out.push(a, b, c); } return new THREE.BufferAttribute(new Uint32Array(out), 1); };
+        const mk = ix => { const n = new THREE.BufferGeometry(); for (const k in g.attributes) n.setAttribute(k, g.attributes[k]); n.setIndex(ix); n.boundingSphere = g.boundingSphere; n.boundingBox = g.boundingBox; return n; };
+        U.gBody = mk(keep(isHand)); U.gPOV = mk(keep(n => isHand(n) || isTop(n))); o.geometry = U.gBody; }); }
     scene.scale.copy(U.s0); scene.position.set(0, 0, 0); scene.quaternion.identity(); for (const n in B) B[n].quaternion.copy(B[n].userData.q0);
     this.g.add(scene); scene.updateMatrixWorld(true);
     const wp = n => B[n].getWorldPosition(new THREE.Vector3());
@@ -399,6 +410,10 @@ class SkierModel {
     for (const [s, h, e] of [['Left', 7, 0], ['Right', 8, 1]]) { // wrist stops short of the handle so the palm, not the wrist, is on it
       const sh = B[s + 'Arm'].getWorldPosition(_r[11]), dir = _r[12].copy(P[h]).sub(sh).normalize();
       this._ik(s + 'Arm', s + 'ForeArm', s + 'Hand', _r[10].copy(P[h]).addScaledVector(dir, -0.075), elbows[e]);
+      // gloved fist: knuckles along the handle, wrist cuff back toward the forearm
+      const f = this.fists[e], wr = B[s + 'Hand'].getWorldPosition(_r[11]), ax = _r[7].copy(P[h]).sub(wr); if (ax.lengthSq() < 1e-6) ax.copy(dir); ax.normalize();
+      const side = _r[9].copy(right).multiplyScalar(s === 'Left' ? -1 : 1); side.addScaledVector(ax, -side.dot(ax)); if (side.lengthSq() < 1e-6) side.copy(up); side.normalize();
+      _m.makeBasis(ax, _r[8].crossVectors(side, ax).normalize(), side); f.quaternion.setFromRotationMatrix(_m); f.position.copy(P[h]); f.visible = true;
     }
   }
   update(pts, snap, boatPylon, dt) {
@@ -438,6 +453,7 @@ class SkierModel {
       this.ski.quaternion.setFromRotationMatrix(_m);
       this.ski.position.copy(tail).addScaledVector(sx, 0.66).addScaledVector(sy, -0.03);
       const on = !!(this.rig && this.useRider); for (const m of this.classic()) m.visible = !on; if (on || this.fp) this.head.visible = this.face.visible = false;
+      if (!on) this.fists.forEach(f => f.visible = false);
       if (this.rig) { this.rig.scene.visible = on; if (on) this._poseRider(P, _j.clone(), up.clone(), right.clone(), sx.clone(), this._elb); } }
     // handle
     if (snap.handle) {
@@ -1250,7 +1266,7 @@ function cameraFromSnapshot(snap, mode, dt, fixed) {
   if (mode === 'helmet') {
     // eye view: from between the skier's eyes, no action-cam lens
     const sk = world.skier, pos = sk.rig && sk.useRider ? sk.eye.clone() : head.clone().addScaledVector(up, 0.02).addScaledVector(fwdO, 0.1);
-    fov = 100; k = 0; if (camera.near !== 0.3) { camera.near = 0.3; camera.updateProjectionMatrix(); } // wide like a head-mounted view; near plane hides your own chest/vest, hands and ski stay
+    fov = 100; k = 0; if (camera.near !== 0.04) { camera.near = 0.04; camera.updateProjectionMatrix(); } // wide like a head-mounted view; head and chest are left out of the mesh in this view
     const toBoat = Math.atan2(-snap.z, Math.max(3, snap.boatX - snap.x)), look = lerp(snap.yaw, toBoat, 0.45);
     const dirS = _V().set(Math.cos(look) * Math.cos(9 * D2R), -Math.sin(9 * D2R), Math.sin(look) * Math.cos(9 * D2R)).normalize();
     const dF = dirS.lerp(fwdO.clone().multiplyScalar(Math.cos(-0.17)).addScaledVector(up, Math.sin(-0.17)), crashing ? 1 : st.sens * 0.5).normalize();
