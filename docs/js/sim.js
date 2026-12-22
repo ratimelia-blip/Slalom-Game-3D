@@ -81,12 +81,12 @@ export const CRASHES = {
 export const JOINTS = ['head', 'chest', 'pelvis', 'kneeF', 'kneeB', 'footF', 'footB', 'handL', 'handR', 'tip', 'tail', 'tip2', 'tail2'];
 export const BONES = [[0, 1], [1, 2], [2, 3], [2, 4], [3, 5], [4, 6], [5, 9], [5, 10], [6, 9], [6, 10], [9, 10]];
 export function skeleton(pose) {
-  const c = clamp(pose.crouch ?? 0.5, 0, 1);
+  const c = clamp(pose.crouch ?? 0.5, 0, 1) * 0.55; // pros ski tall: knees only slightly bent, body one straight line
   const tor = (14 + 26 * clamp(pose.lean ?? 0, -1, 1)) * D2R;
   const kneeH = 0.5 - 0.08 * c, hipH = 0.95 - 0.34 * c, hipB = -0.06 - 0.1 * c;
   const L = [];
   const chest = [hipB + Math.sin(tor) * 0.52, hipH + Math.cos(tor) * 0.52];
-  const head = [chest[0] + Math.sin(tor * 0.8) * 0.33, chest[1] + Math.cos(tor * 0.8) * 0.33];
+  const head = [chest[0] + Math.sin(tor * 0.45) * 0.33, chest[1] + Math.cos(tor * 0.45) * 0.33]; // head stays up, eyes down the course
   const reach = pose.reach ?? 0, arms = pose.armsOut ?? 0, one = pose.oneHand ?? 0;
   L[0] = [head[0], head[1], 0];
   L[1] = [chest[0], chest[1], 0];
@@ -98,7 +98,7 @@ export function skeleton(pose) {
   L[7] = [hx, hy, -0.14 - 0.4 * arms]; L[8] = [hx, hy, 0.14 + 0.4 * arms];
   if (one > 0) { // one hand stays on the handle, the other swings out for balance through the turn
     const free = (pose.oneSide ?? 1) > 0 ? 8 : 7, sd = free === 8 ? 1 : -1, o = L[free];
-    L[free] = [lerp(o[0], chest[0] - 0.15, one), lerp(o[1], chest[1] + 0.2, one), lerp(o[2], 0.62 * sd, one)];
+    L[free] = [lerp(o[0], chest[0] - 0.22, one), lerp(o[1], chest[1] + 0.04, one), lerp(o[2], 0.8 * sd, one)]; // free arm straight out at shoulder height
   }
   L[9] = [1.02, 0.03, 0]; L[10] = [-0.66, 0.03, 0]; L[11] = L[9].slice(); L[12] = L[10].slice();
   // counter-rotation: chest, head and hands face the boat more than the ski does
