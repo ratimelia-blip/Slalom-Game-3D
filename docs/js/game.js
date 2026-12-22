@@ -330,7 +330,7 @@ class SkierModel {
     this.face = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), M.skin); this.g.add(this.face);
     this.hands = [new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove), new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), M.glove)];
     this.hands.forEach(h => this.g.add(h));
-    this._elb = [new THREE.Vector3(), new THREE.Vector3()];
+    this._elb = [new THREE.Vector3(), new THREE.Vector3()]; this.eye = new THREE.Vector3();
     this.classic = () => [...Object.values(this.limbs), this.torso, this.vestStripe, this.hips, this.head, this.face, ...this.hands];
     const sg = skiGeometry();
     // one ski, front binding + rear toe plate, fin underneath
@@ -390,6 +390,7 @@ class SkierModel {
     _m.makeBasis(fwd, up, right).multiply(restInv); scene.quaternion.setFromRotationMatrix(_m); scene.position.set(0, 0, 0); scene.updateMatrixWorld(true);
     scene.position.add(_r[8].copy(P[2]).sub(B.Hips.getWorldPosition(_r[9]))); scene.updateMatrixWorld(true);
     this._aim(B.neck, 'head_end', _r[10].copy(B.neck.getWorldPosition(_r[11])).add(_r[12].copy(P[0]).sub(P[1]))); // head follows the sim's chest→head direction (no nodding)
+    const hu = _r[10].copy(P[0]).sub(P[1]).normalize(); this.eye.copy(B.Head.getWorldPosition(_r[11])).addScaledVector(hu, 0.11).addScaledVector(fwd, 0.13); // between the eyes
     const down = _r[10].copy(up).negate();
     for (const [s, k, f] of [['Left', 3, 5], ['Right', 4, 6]]) {
       this._ik(s + 'UpLeg', s + 'Leg', s + 'Foot', P[f], P[k]);
@@ -1247,10 +1248,11 @@ function cameraFromSnapshot(snap, mode, dt, fixed) {
   const right = _V().crossVectors(camState.fwd, up).normalize(), fwdO = _V().crossVectors(up, right).normalize();
   let fov = st.fov, k = st.lens;
   if (mode === 'helmet') {
-    // action cam on the helmet, looking down the course (toward the boat) – the neck keeps it level-ish
-    const pos = head.clone().addScaledVector(up, 0.03).addScaledVector(fwdO, 0.18);
+    // eye view: from between the skier's eyes, no action-cam lens
+    const sk = world.skier, pos = sk.rig && sk.useRider ? sk.eye.clone() : head.clone().addScaledVector(up, 0.02).addScaledVector(fwdO, 0.1);
+    fov = 78; k = 0;
     const toBoat = Math.atan2(-snap.z, Math.max(3, snap.boatX - snap.x)), look = lerp(snap.yaw, toBoat, 0.45);
-    const dirS = _V().set(Math.cos(look) * Math.cos(14 * D2R), -Math.sin(14 * D2R), Math.sin(look) * Math.cos(14 * D2R)).normalize();
+    const dirS = _V().set(Math.cos(look) * Math.cos(3 * D2R), -Math.sin(3 * D2R), Math.sin(look) * Math.cos(3 * D2R)).normalize();
     const dF = dirS.lerp(fwdO.clone().multiplyScalar(Math.cos(-0.17)).addScaledVector(up, Math.sin(-0.17)), crashing ? 1 : st.sens * 0.5).normalize();
     let uF = _V().set(0, 1, 0).lerp(up, crashing ? 1 : st.sens).normalize();
     if (!crashing) { const rgt = _V().crossVectors(dF, _Y).normalize(), lvl = _V().crossVectors(rgt, dF).normalize(), ang = Math.atan2(uF.dot(rgt), uF.dot(lvl)), lim = 12 * D2R; if (Math.abs(ang) > lim) { const c = Math.sign(ang) * lim; uF = lvl.multiplyScalar(Math.cos(c)).addScaledVector(rgt, Math.sin(c)); } }
@@ -1294,9 +1296,9 @@ function cameraFromSnapshot(snap, mode, dt, fixed) {
   if (camState.under && !under) lens.addDrops(40, 1.5);
   camState.under = under;
   const fp = mode === 'helmet';
-  lens.mat.uniforms.uDropsOn.value = st.motion && fp ? 1 : 0;
-  lens.mat.uniforms.uVig.value = fp ? 0.6 : 0.25;
-  lens.mat.uniforms.uCA.value = st.motion && fp ? 0.005 : 0;
+  lens.mat.uniforms.uDropsOn.value = 0; // eyes, not a camera: no drops on a lens
+  lens.mat.uniforms.uVig.value = 0.25;
+  lens.mat.uniforms.uCA.value = 0;
 }
 function menuCam(snap) {
   if (snap.phase === 'crash') return 'side';
