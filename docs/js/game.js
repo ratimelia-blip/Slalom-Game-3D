@@ -509,16 +509,25 @@ class Rope {
 
 // ---------------------------------------------------------------- particles (spray)
 const sprayVS = `
-attribute float aSize; attribute float aLife; attribute float aSeed;
-varying float vLife; varying float vSeed;
+attribute float aSize; attribute float aLife; attribute float aSeed; attribute float aKind;
+varying float vLife; varying float vSeed; varying float vKind;
 uniform float uScale;
-void main(){ vLife = aLife; vSeed = aSeed; vec4 mv = modelViewMatrix * vec4(position,1.0);
+void main(){ vLife = aLife; vSeed = aSeed; vKind = aKind; vec4 mv = modelViewMatrix * vec4(position,1.0);
   gl_PointSize = aSize * uScale / max(0.2, -mv.z); gl_Position = projectionMatrix * mv; }`;
 const sprayFS = `
-varying float vLife; varying float vSeed; uniform vec3 uCol;
+varying float vLife; varying float vSeed; varying float vKind; uniform vec3 uCol;
+float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
 void main(){ vec2 c = gl_PointCoord - 0.5; float d = length(c); if (d > 0.5) discard;
-  float a = smoothstep(0.5, 0.1, d) * clamp(vLife, 0.0, 1.0) * (0.55 + 0.25*vSeed);
-  gl_FragColor = vec4(uCol * (0.85 + 0.25*(1.0-d)), a); }`;
+  float life = clamp(vLife, 0.0, 1.0);
+  if (vKind > 1.5) { // mist: big soft billowing puff, fades as it spreads
+    vec2 q = gl_PointCoord * 3.0 + vSeed * 17.0; float cl = n(q) * 0.6 + n(q * 2.3) * 0.4;
+    float a = smoothstep(0.5, 0.0, d) * smoothstep(0.25, 0.75, cl + 0.25 - d) * life * life * 0.13;
+    gl_FragColor = vec4(uCol * (0.82 + 0.3 * (0.5 - c.y)), a); return; }
+  // droplet sheet: dense core with ragged edge, lit from above
+  float edge = 0.5 - 0.18 * n(gl_PointCoord * 6.0 + vSeed * 31.0);
+  float a = smoothstep(edge, edge * 0.35, d) * life * (0.6 + 0.3 * vSeed);
+  gl_FragColor = vec4(uCol * (0.78 + 0.35 * (0.5 - c.y) + 0.15 * (1.0 - d)), a); }`;
 class Spray {
   constructor(n = 4000) {
     this.n = n; this.i = 0;
@@ -531,6 +540,7 @@ class Spray {
     g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
     g.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1));
     g.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1));
+    this.kindF = new Float32Array(n); g.setAttribute('aKind', new THREE.BufferAttribute(this.kindF, 1));
     this.mat = new THREE.ShaderMaterial({ vertexShader: sprayVS, fragmentShader: sprayFS, transparent: true, depthWrite: false,
       uniforms: { uScale: { value: 300 }, uCol: { value: new THREE.Color(0.92, 0.96, 1.0) } } });
     this.points = new THREE.Points(g, this.mat); this.points.frustumCulled = false;
@@ -539,15 +549,15 @@ class Spray {
     const i = this.i; this.i = (this.i + 1) % this.n;
     this.p[i * 3] = x; this.p[i * 3 + 1] = y; this.p[i * 3 + 2] = z;
     this.v[i * 3] = vx; this.v[i * 3 + 1] = vy; this.v[i * 3 + 2] = vz;
-    this.life[i] = 1; this.max[i] = life; this.size[i] = size; this.kind[i] = kind;
+    this.life[i] = 1; this.max[i] = life; this.size[i] = size; this.kind[i] = kind; this.kindF[i] = kind;
   }
   burst(x, z, strength, dirx = 0, dirz = 0) {
-    const n = Math.min(500, 40 + strength * 22);
+    const n = Math.min(700, 60 + strength * 40);
     for (let k = 0; k < n; k++) {
       const a = Math.random() * 6.283, r = Math.random();
       const up = (2 + Math.random() * 5) * (0.4 + strength * 0.07);
       const out = (0.5 + r * 3) * (0.4 + strength * 0.05);
-      this.emit(x + Math.cos(a) * r * 0.6, 0.05, z + Math.sin(a) * r * 0.6, Math.cos(a) * out + dirx * 0.35, up, Math.sin(a) * out + dirz * 0.35, 0.18 + Math.random() * 0.4, 0.8 + Math.random() * 1.4);
+      this.emit(x + Math.cos(a) * r * 0.6, 0.05, z + Math.sin(a) * r * 0.6, Math.cos(a) * out + dirx * 0.35, up, Math.sin(a) * out + dirz * 0.35, 0.05 + Math.random() * 0.12, 0.6 + Math.random() * 1.0);
     }
   }
   update(dt, underwater) {
@@ -560,8 +570,9 @@ class Spray {
         this.v[j + 1] += 3 * dt; this.v[j] *= 0.98; this.v[j + 2] *= 0.98;
         if (this.p[j + 1] > -0.02) this.life[i] = 0;
       } else {
-        this.v[j + 1] -= 9.81 * dt; const drag = Math.exp(-dt * 1.6); this.v[j] *= drag; this.v[j + 2] *= drag;
-        this.size[i] *= 1 + dt * 0.6;
+        const mist = k === 2, drag = Math.exp(-dt * (mist ? 2.8 : 1.4)); // mist hangs in the air and spreads, droplets fly and fall
+        this.v[j + 1] -= (mist ? 2.5 : 9.81) * dt; this.v[j] *= drag; this.v[j + 2] *= drag; if (mist) this.v[j + 1] *= drag;
+        this.size[i] *= 1 + dt * (mist ? 1.1 : 0.15);
         if (this.p[j + 1] < 0 && this.v[j + 1] < 0) this.life[i] = Math.min(this.life[i], 0.05);
       }
       this.p[j] += this.v[j] * dt; this.p[j + 1] += this.v[j + 1] * dt; this.p[j + 2] += this.v[j + 2] * dt;
@@ -654,10 +665,30 @@ class Lens {
 // ---------------------------------------------------------------- the world
 // Scenery repeats every SET metres along the lake so Endless can run forever:
 // the whole venue snaps forward by whole sets when the camera passes a set.
+// photo-real trees: cut-outs in models/trees.webp (3 tiles of 768x1024, bottom-aligned), drawn on two crossed cards
+const TREE_TILES = [{ w: 0.9245, h: 0.999 }, { w: 1.0, h: 0.7939 }, { w: 0.8542, h: 0.999 }];
+let _treeTex = null, _treeMat = null, _treeDepth = null, _treeTypes = null;
+const treeTex = () => _treeTex || (_treeTex = (() => { const t = new THREE.TextureLoader().load('models/trees.webp'); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t; })());
+const treeMat = () => _treeMat || (_treeMat = new THREE.MeshLambertMaterial({ map: treeTex(), alphaTest: 0.45, side: THREE.DoubleSide, color: 0xffffff, emissive: 0x7a7a7a, emissiveMap: treeTex() })); // the photo already has its own shading: keep it, add sun on top);
+const treeDepthMat = () => _treeDepth || (_treeDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: treeTex(), alphaTest: 0.45 }));
+function treeTypes() {
+  if (_treeTypes) return _treeTypes;
+  return (_treeTypes = TREE_TILES.map((tl, i) => {
+    const asp = (tl.w * 768) / (tl.h * 1024), u0 = (i + (1 - tl.w) / 2) / 3, u1 = (i + (1 + tl.w) / 2) / 3, v1 = tl.h, pos = [], uv = [], nor = [], idx = [];
+    for (const a of [0, Math.PI / 2]) { // two cards at right angles so the tree has volume from every side
+      const cx = Math.cos(a) * asp / 2, cz = Math.sin(a) * asp / 2, b = pos.length / 3;
+      pos.push(-cx, 0, -cz, cx, 0, cz, cx, 1, cz, -cx, 1, -cz); uv.push(u0, 0, u1, 0, u1, v1, u0, v1);
+      for (let k = 0; k < 4; k++) nor.push(0, 1, 0); // lit like a canopy (from above), not like a flat board
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex(idx);
+    return { geo: g, hs: i === 1 ? 0.85 : 1 };
+  }));
+}
 // Poti Lake footbridge: two white portal towers on the banks, sagging main cables with hangers, a light deck with railings
 function buildBridge() {
   const G = new THREE.Group(), W = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.45, metalness: 0.25 });
-  const zA = LAKE.zMin - 5, zB = LAKE.zMax + 5, zm = (zA + zB) / 2, half = (zB - zA) / 2, deckY = 5.2, topY = 17, mid = deckY + 1.6, hw = 1.7;
+  const zA = LAKE.zMin - 5, zB = LAKE.zMax + 5, zm = (zA + zB) / 2, half = (zB - zA) / 2, deckY = 7.5, topY = 26, mid = deckY + 2, hw = 1.9;
   const add = (geo, x, y, z) => { const m = new THREE.Mesh(geo, W); m.position.set(x, y, z); m.castShadow = true; G.add(m); return m; };
   add(new THREE.BoxGeometry(3.2, 0.45, zB - zA + 60), 0, deckY, zm);                       // deck, running onto both banks
   for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.08, 0.08, zB - zA + 60), sx * 1.55, deckY + 1.1, zm); // handrails
@@ -665,13 +696,13 @@ function buildBridge() {
   for (let z = zA - 30; z <= zB + 30; z += 1.5) for (const sx of [-1, 1]) { M.makeTranslation(sx * 1.55, deckY + 0.55, z); bal.setMatrixAt(bi++, M); }
   bal.count = bi; G.add(bal);
   for (const zt of [zA, zB]) {                                                               // portal towers
-    for (const sx of [-1, 1]) add(new THREE.CylinderGeometry(0.32, 0.42, topY, 16), sx * hw, topY / 2, zt);
+    for (const sx of [-1, 1]) add(new THREE.CylinderGeometry(0.42, 0.6, topY, 16), sx * hw, topY / 2, zt);
     add(new THREE.BoxGeometry(hw * 2 + 0.6, 0.55, 0.55), 0, topY - 0.3, zt); add(new THREE.BoxGeometry(hw * 2 + 0.4, 0.4, 0.45), 0, deckY - 0.6, zt);
   }
   const tube = (pts, r) => add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(8, pts.length * 3), r, 8, false), 0, 0, 0);
   const cableY = z => mid + (topY - mid) * ((z - zm) / half) ** 2;                           // parabolic sag between the towers
   for (const sx of [-1, 1]) {
-    const pts = []; for (let i = 0; i <= 40; i++) { const z = zA + (zB - zA) * i / 40; pts.push(new THREE.Vector3(sx * hw, cableY(z), z)); } tube(pts, 0.09);
+    const pts = []; for (let i = 0; i <= 40; i++) { const z = zA + (zB - zA) * i / 40; pts.push(new THREE.Vector3(sx * hw, cableY(z), z)); } tube(pts, 0.13);
     for (const [zt, dir] of [[zA, -1], [zB, 1]]) tube([new THREE.Vector3(sx * hw, topY - 0.3, zt), new THREE.Vector3(sx * (hw + 1), 0.6, zt + dir * 24)], 0.08); // backstays
     for (let z = zA + 3; z < zB - 1; z += 3) { const h = cableY(z) - deckY; add(new THREE.CylinderGeometry(0.025, 0.025, h, 4), sx * hw, deckY + h / 2, z); } // hangers
   }
@@ -709,7 +740,7 @@ class World {
     for (let k = -1; k <= 1; k++) { const tile = this.buildVenueTile(k); tile.position.x = k * SCN; this.venue.add(tile); }
     this.buildFar();
     this.course = this.buildCourse(); S.add(this.course.group);
-    const br = buildBridge(); br.position.x = RULES.EXIT + 420; this.course.group.add(br); // Poti's white suspension footbridge, far ahead down the lake
+    const br = buildBridge(); br.position.x = RULES.EXIT + 170; this.course.group.add(br); // Poti's white suspension footbridge, far ahead down the lake
     this.prevCourse = this.buildCourse(); S.add(this.prevCourse.group); // the set just skied, in Endless
     for (const g of [...this.prevCourse.entry, ...this.prevCourse.exit]) g.visible = false;
     this.prevCourse.ringM.forEach(m => m.opacity = 0.6); this.prevCourse.turnM.forEach(m => m.emissiveIntensity = 0.3);
@@ -759,36 +790,25 @@ class World {
       bg.setIndex(side < 0 ? [0, 1, 2, 1, 3, 2] : [0, 2, 1, 1, 2, 3]); bg.computeVertexNormals();
       const beach = new THREE.Mesh(bg, sand); beach.receiveShadow = true; G.add(beach);
     }
-    // ---- forest: smooth layered pines and round leafy trees, each with its own colour, size and lean
+    // ---- forest: photo-real broadleaf trees (alder, oak, ash cut-outs) on crossed cards, dense right down to the reeds
     const q = this.quality === 'low' ? 0.35 : this.quality === 'med' ? 0.65 : 1;
-    const nT = Math.round(1700 * q); // Poti: dense broadleaf forest right down to the reeds
-    const leafM = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
-    const tier = (rad, h, y) => { const c = new THREE.ConeGeometry(rad, h, 14, 1); c.translate(0, y, 0); return c; };
-    const blob = (rad, x, y, z) => { const s = new THREE.IcosahedronGeometry(rad, 2); s.translate(x, y, z); return s; };
-    const parts = {
-      trunk: (() => { const t = new THREE.CylinderGeometry(0.14, 0.3, 4, 8); t.translate(0, 2, 0); return t; })(),
-      p1: tier(2.4, 4.2, 4.2), p2: tier(1.85, 3.8, 6.4), p3: tier(1.2, 3.4, 8.6),
-      l1: blob(2.4, 0, 5.2, 0), l2: blob(1.8, 1.4, 6.1, 0.6), l3: blob(1.7, -1.1, 6.4, -0.8),
-    };
-    const IM = {}; const mats = { trunk: this._trunkM || (this._trunkM = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 })) };
-    for (const k2 in parts) { IM[k2] = new THREE.InstancedMesh(parts[k2], mats[k2] || leafM(), nT); IM[k2].castShadow = k2 !== 'trunk' && this.quality === 'high'; }
+    const nT = Math.round(2400 * q);
+    const TT = treeTypes(), IM = TT.map(t => { const m = new THREE.InstancedMesh(t.geo, treeMat(), nT); if (this.quality === 'high') { m.castShadow = true; m.customDepthMaterial = treeDepthMat(); } return m; });
     const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), Sv = new THREE.Vector3(), Pv = new THREE.Vector3(), C = new THREE.Color(), E = new THREE.Euler();
-    const cnt = { trunk: 0, p1: 0, p2: 0, p3: 0, l1: 0, l2: 0, l3: 0 };
-    const put = (k2, c) => { IM[k2].setMatrixAt(cnt[k2], M); if (c) IM[k2].setColorAt(cnt[k2], c); cnt[k2]++; };
+    const cnt = [0, 0, 0];
     for (let i = 0; i < nT; i++) {
-      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 7 : LAKE.zMax + 7, depth = Math.pow(r(), 1.9) * 330;
+      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 6 : LAKE.zMax + 6, depth = Math.pow(r(), 1.9) * 330;
       const x = (r() - 0.5) * SCN, z = edge + side * depth;
-      if (side < 0 && depth < 40 && Math.abs(x - 100) < 75) continue; // grandstand + tower
+      if (side < 0 && depth < 40 && Math.abs(x - 100) < 75) continue; // spectators + tower
       if (side > 0 && depth < 26 && Math.abs(x + 40) < 70) continue;  // club: docks, boathouses, boardwalk
       if (n2(x * 0.5, z * 0.5) > 1.15 && depth > 60) continue;       // a few open glades deep in the forest
-      const sc = (1.6 + r() * 1.3) * (1 + depth / 600); // tall trees: 10–20 m
-      E.set((r() - 0.5) * 0.08, r() * 6.28, (r() - 0.5) * 0.08); Q.setFromEuler(E);
-      Pv.set(x, groundY(x, z, side) - 0.25, z); Sv.set(sc, sc * (0.85 + r() * 0.45), sc);
-      M.compose(Pv, Q, Sv); put('trunk');
-      if (r() < 0.04) { const h = 0.29 + r() * 0.06, l = 0.1 + r() * 0.07; for (const [k2, d] of [['p1', 0], ['p2', 0.02], ['p3', 0.04]]) { C.setHSL(h, 0.38, l + d); put(k2, C); } }
-      else { const h = 0.23 + r() * 0.08, l = 0.11 + r() * 0.08, s2 = 0.38 + r() * 0.18; /* deep summer green */ for (const [k2, d] of [['l1', 0], ['l2', 0.03], ['l3', -0.02]]) { C.setHSL(h + d * 0.5, s2, l + d); put(k2, C); } }
+      const t = r() < 0.4 ? 0 : r() < 0.55 ? 1 : 2, H = (11 + r() * 9) * TT[t].hs * (1 + depth / 800);
+      E.set((r() - 0.5) * 0.05, r() * 6.28, (r() - 0.5) * 0.05); Q.setFromEuler(E);
+      Pv.set(x, groundY(x, z, side) - 0.3, z); Sv.set(H * (0.85 + r() * 0.3), H, H * (0.85 + r() * 0.3)); M.compose(Pv, Q, Sv);
+      IM[t].setMatrixAt(cnt[t], M); const l = 0.78 + r() * 0.3; C.setRGB(l * (0.95 + r() * 0.08), l, l * (0.9 + r() * 0.1)); IM[t].setColorAt(cnt[t], C); cnt[t]++;
     }
-    for (const k2 in IM) { IM[k2].count = cnt[k2]; if (IM[k2].instanceColor) IM[k2].instanceColor.needsUpdate = true; G.add(IM[k2]); }
+    IM.forEach((m, k2) => { m.count = cnt[k2]; if (m.instanceColor) m.instanceColor.needsUpdate = true; G.add(m); });
+    const leafM = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
     // ---- shoreline: reeds at the water's edge, bushes and rocks along the bank
     const nReed = Math.round(6500 * q), nBush = Math.round(700 * q), nRock = Math.round(160 * q);
     const reedG = new THREE.ConeGeometry(0.06, 2.4, 4, 1); reedG.translate(0, 1.2, 0); // tall reed band along both banks, as at Poti
@@ -942,16 +962,21 @@ class World {
       const tu = u.uTrail.value;
       for (let i = 0; i < 48; i++) { const t = this.trail[i]; if (t) tu[i].set(t.x, t.z, t.age, t.s); else tu[i].set(0, 0, 0, 0); }
     }
-    // rooster tail: a slalom ski throws a wall of spray off its edge in the turns
+    // rooster tail: in a hard cut the ski edge throws a curved sheet of water sideways and up (3–4 m high), with mist behind it
     if (onWater && snap.speed > 6) {
-      const lean = Math.abs(snap.roll), cut = clamp((lean - 0.35) / 0.8, 0, 1), n = Math.floor(clamp(snap.speed / (6 * snap.K), 1, 6) * (this.quality === 'low' ? 1 : 2) * (0.5 + lean * 1.6 + cut * 5));
-      const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1), sp = snap.speed / snap.K;
+      const lean = Math.abs(snap.roll), cut = clamp((lean - 0.3) / 0.8, 0, 1), sp = snap.speed / snap.K, q = this.quality === 'low' ? 0.5 : this.quality === 'med' ? 0.8 : 1;
+      const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1);
+      const n = Math.floor((2 + lean * 4 + cut * 40) * q);
       for (let k = 0; k < n; k++) {
-        const back = -0.45 - Math.random() * 0.35, out = (1 + Math.random() * 2.5) * (0.35 + lean * 1.4 + cut * 2.2); // hard cut: 3–4 m wall of spray, as at Poti
-        this.spray.emit(snap.x + cy * back + sy * side * 0.12, 0.05, snap.z + sy * back - cy * side * 0.12,
-          sp * 0.12 * cy - sy * side * out, 0.8 + Math.random() * (1.2 + lean * 3 + cut * 6), sp * 0.12 * sy + cy * side * out,
-          0.07 + Math.random() * (0.12 + cut * 0.5), 0.5 + Math.random() * (0.6 + cut * 0.6));
+        const t = Math.random(), back = -0.3 - t * 0.6;              // along the rear half of the ski
+        const sheet = Math.random(), up = (0.6 + sheet * (1.5 + cut * 8.5)) * (0.7 + 0.3 * Math.min(1, sp / 15)), out = (0.8 + (1 - sheet) * 2 + cut * 5) * (0.6 + Math.random() * 0.6);
+        this.spray.emit(snap.x + cy * back + sy * side * 0.14, 0.04, snap.z + sy * back - cy * side * 0.14,
+          sp * 0.18 * cy - sy * side * out, up, sp * 0.18 * sy + cy * side * out,
+          0.04 + Math.random() * (0.05 + cut * 0.08), 0.45 + Math.random() * (0.4 + cut * 0.5), 0);
       }
+      if (cut > 0.15 && Math.random() < 0.5 + cut * 0.5) for (let k = 0; k < Math.ceil(cut * 3 * q); k++) // mist cloud
+        this.spray.emit(snap.x - cy * 0.6 + sy * side * (0.5 + Math.random()), 0.6 + Math.random() * cut * 1.6, snap.z - sy * 0.6 - cy * side * (0.5 + Math.random()),
+          sp * 0.1 * cy - sy * side * (1 + cut * 3), 0.6 + Math.random() * cut * 2.5, sp * 0.1 * sy + cy * side * (1 + cut * 3), 0.35 + Math.random() * 0.45, 0.9 + Math.random() * 0.9, 2);
     }
     if (Math.random() < 0.8) for (const s of [-1, 1]) this.spray.emit(snap.boatX - 3.3, 0.1, s * (0.9 + Math.random() * 0.4), 6 + Math.random() * 3, 0.6 + Math.random() * 1.2, s * (0.6 + Math.random()), 0.15 + Math.random() * 0.2, 0.8);
     this.spray.update(dt, cam.position.y < 0);

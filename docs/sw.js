@@ -1,6 +1,6 @@
 // Offline support: keep the game files on the phone after the first visit.
-const CACHE = 'buoyline-v3';
-const FILES = ['./', 'index.html', 'js/game.js', 'js/sim.js', 'js/config.js', 'lib/three.module.js', 'lib/Sky.js', 'lib/GLTFLoader.js', 'lib/BufferGeometryUtils.js', 'models/rider.glb', 'music.mp3', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const CACHE = 'buoyline-v4';
+const FILES = ['./', 'index.html', 'js/game.js', 'js/sim.js', 'js/config.js', 'lib/three.module.js', 'lib/Sky.js', 'lib/GLTFLoader.js', 'lib/BufferGeometryUtils.js', 'models/rider.glb', 'models/trees.webp', 'music.mp3', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 // network first (so updates arrive), cache as fallback
