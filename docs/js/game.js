@@ -717,7 +717,7 @@ class World {
     this.skier = new SkierModel(opts.look); S.add(this.skier.g);
     loadRider().then(sc => this.skier.attachRider(sc)).catch(e => console.warn('rider not loaded', e));
     this.rope = new Rope(); S.add(this.rope.mesh);
-    this.spray = new Spray(this.quality === 'low' ? 1500 : 4000); S.add(this.spray.points);
+    this.spray = new Spray(this.quality === 'low' ? 2000 : this.quality === 'med' ? 5000 : 8000); S.add(this.spray.points);
     this.trail = []; this.ripples = []; this.ripI = 0;
     this.pylonW = new THREE.Vector3();
     this.setOffset(0);
@@ -821,13 +821,13 @@ class World {
     }
     G.add(rocks);
     // grandstand, crowd, judges' tower beside the middle of the course
-    const zS = LAKE.zMin - 12, standM = this._standM || (this._standM = new THREE.MeshStandardMaterial({ color: 0x8d969e, roughness: 0.8 }));
-    for (let j = 0; j < 6; j++) { const st = new THREE.Mesh(new THREE.BoxGeometry(70, 0.6, 2), standM); st.position.set(100, 0.6 + j * 0.6, zS - j * 2); st.receiveShadow = true; G.add(st); }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(72, 0.3, 14), new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.6 })); roof.position.set(100, 7.5, zS - 5); G.add(roof);
-    for (const x of [65, 100, 135]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 7, 6), standM); p.position.set(x, 4, zS - 11); G.add(p); }
-    const crowdN = this.quality === 'low' ? 150 : 420;
-    const crowd = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.22, 0.5, 2, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), crowdN);
-    for (let i = 0; i < crowdN; i++) { const row = i % 6; Pv.set(67 + r() * 66, 1.45 + row * 0.6, zS - row * 2 + (r() - 0.5) * 0.6); M.compose(Pv, Q.identity(), Sv.set(1, 1, 1)); crowd.setMatrixAt(i, M); C.setHSL(r(), 0.35, 0.3 + r() * 0.3); crowd.setColorAt(i, C); }
+    const zS = LAKE.zMin - 12, standM = this._standM || (this._standM = new THREE.MeshStandardMaterial({ color: 0xdfe4e8, roughness: 0.8 }));
+    const tentB = this._tentM || (this._tentM = new THREE.MeshStandardMaterial({ color: 0x1f5fd1, roughness: 0.6, side: THREE.DoubleSide }));
+    for (let t = 0; t < 7; t++) { const x = 70 + t * 10 + (r() - 0.5) * 3, z = zS + 3 - r() * 6; const top = new THREE.Mesh(new THREE.ConeGeometry(2.6, 1, 4, 1, true), tentB); top.rotation.y = Math.PI / 4; top.position.set(x, 3, z); G.add(top);
+      for (const [dx, dz] of [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]]) { const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.5, 5), standM); leg.position.set(x + dx, 1.6, z + dz); G.add(leg); } }
+    const crowdN = this.quality === 'low' ? 120 : 300;
+    const crowd = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.22, 0.95, 3, 8), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), crowdN);
+    for (let i = 0; i < crowdN; i++) { const x = 65 + r() * 72, z = zS + 4 - Math.pow(r(), 0.7) * 10; Pv.set(x, groundY(x, z, -1) + 0.6, z); M.compose(Pv, Q.identity(), Sv.set(1, 0.9 + r() * 0.25, 1)); crowd.setMatrixAt(i, M); C.setHSL(r(), 0.35, 0.3 + r() * 0.35); crowd.setColorAt(i, C); }
     (this.crowds || (this.crowds = [])).push(crowd); G.add(crowd);
     const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 7, 5), new THREE.MeshStandardMaterial({ color: 0xdfe4e8, roughness: 0.7 })); tower.position.set(RULES.BUOY_X[2] + 20, 3.5, LAKE.zMin - 4); G.add(tower);
     const win = new THREE.Mesh(new THREE.BoxGeometry(5.05, 1.4, 5.05), new THREE.MeshStandardMaterial({ color: 0x1d2a36, roughness: 0.1, metalness: 0.6 })); win.position.set(RULES.BUOY_X[2] + 20, 5.6, LAKE.zMin - 4); G.add(win);
@@ -848,7 +848,7 @@ class World {
       for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) { const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.5, 5), wall); leg.position.set(x + dx, 1.25, LAKE.zMin - 3 + dz); G.add(leg); }
     }
     const ban = new THREE.Mesh(new THREE.PlaneGeometry(40, 2.2), new THREE.MeshBasicMaterial({ map: this._banTex || (this._banTex = bannerTexture('WATERSKI SLALOM  •  POTI LAKE CLUB', '#0b2a4a', '#ffffff')), fog: true }));
-    ban.position.set(100, 8.4, zS + 2.05); G.add(ban);
+    ban.position.set(100, 1.4, zS + 7); G.add(ban); // fence banner along the bank
     return G;
   }
   buildFar() {
@@ -944,13 +944,13 @@ class World {
     }
     // rooster tail: a slalom ski throws a wall of spray off its edge in the turns
     if (onWater && snap.speed > 6) {
-      const lean = Math.abs(snap.roll), n = Math.floor(clamp(snap.speed / (6 * snap.K), 1, 6) * (this.quality === 'low' ? 1 : 2) * (0.5 + lean * 1.6));
+      const lean = Math.abs(snap.roll), cut = clamp((lean - 0.35) / 0.8, 0, 1), n = Math.floor(clamp(snap.speed / (6 * snap.K), 1, 6) * (this.quality === 'low' ? 1 : 2) * (0.5 + lean * 1.6 + cut * 5));
       const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1), sp = snap.speed / snap.K;
       for (let k = 0; k < n; k++) {
-        const back = -0.45 - Math.random() * 0.35, out = (1 + Math.random() * 2.5) * (0.35 + lean * 1.4);
+        const back = -0.45 - Math.random() * 0.35, out = (1 + Math.random() * 2.5) * (0.35 + lean * 1.4 + cut * 2.2); // hard cut: 3–4 m wall of spray, as at Poti
         this.spray.emit(snap.x + cy * back + sy * side * 0.12, 0.05, snap.z + sy * back - cy * side * 0.12,
-          sp * 0.12 * cy - sy * side * out, 0.8 + Math.random() * (1.2 + lean * 3), sp * 0.12 * sy + cy * side * out,
-          0.07 + Math.random() * 0.12, 0.5 + Math.random() * 0.6);
+          sp * 0.12 * cy - sy * side * out, 0.8 + Math.random() * (1.2 + lean * 3 + cut * 6), sp * 0.12 * sy + cy * side * out,
+          0.07 + Math.random() * (0.12 + cut * 0.5), 0.5 + Math.random() * (0.6 + cut * 0.6));
       }
     }
     if (Math.random() < 0.8) for (const s of [-1, 1]) this.spray.emit(snap.boatX - 3.3, 0.1, s * (0.9 + Math.random() * 0.4), 6 + Math.random() * 3, 0.6 + Math.random() * 1.2, s * (0.6 + Math.random()), 0.15 + Math.random() * 0.2, 0.8);
@@ -1173,7 +1173,7 @@ function processEvents(evts, live) {
         world.spray.burst(sim.s.x, sim.s.z, 3);
         break;
       }
-      case 'full': if (live && run.mode !== 'demo') { hudMsg(`BUOY ${e.n} ✓`, 'green'); updateHudStatic(); } break;
+      case 'full': if (live && run.mode !== 'demo') { hudMsg(`BUOY ${e.n} ✓`, 'green'); updateHudStatic(); vib(25); } break;
       case 'set': if (live && run.mode !== 'demo') { run.snapScore = run.score; run.snapBuoys = run.buoys; hudMsg('NEXT SET', 'cyan'); } break;
       case 'clean': if (live) onClean(); break;
       case 'fail': if (live) onFail(e); break;

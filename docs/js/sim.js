@@ -81,7 +81,7 @@ export const CRASHES = {
 export const JOINTS = ['head', 'chest', 'pelvis', 'kneeF', 'kneeB', 'footF', 'footB', 'handL', 'handR', 'tip', 'tail', 'tip2', 'tail2'];
 export const BONES = [[0, 1], [1, 2], [2, 3], [2, 4], [3, 5], [4, 6], [5, 9], [5, 10], [6, 9], [6, 10], [9, 10]];
 export function skeleton(pose) {
-  const c = clamp(pose.crouch ?? 0.5, 0, 1) * 0.55; // pros ski tall: knees only slightly bent, body one straight line
+  const c = clamp(pose.crouch ?? 0.5, 0, 1) * (0.55 + 0.75 * clamp(Math.abs(pose.roll ?? 0) / 1.1, 0, 1)); // tall through the wakes, deep knees and low hips when laid over at the buoy
   const tor = (14 + 26 * clamp(pose.lean ?? 0, -1, 1)) * D2R;
   const kneeH = 0.5 - 0.08 * c, hipH = 0.95 - 0.34 * c, hipB = -0.06 - 0.1 * c;
   const L = [];
