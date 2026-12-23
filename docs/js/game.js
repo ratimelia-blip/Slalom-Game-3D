@@ -737,7 +737,7 @@ class World {
     }
     // ---- forest: smooth layered pines and round leafy trees, each with its own colour, size and lean
     const q = this.quality === 'low' ? 0.35 : this.quality === 'med' ? 0.65 : 1;
-    const nT = Math.round(1300 * q);
+    const nT = Math.round(1700 * q); // Poti: dense broadleaf forest right down to the reeds
     const leafM = () => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
     const tier = (rad, h, y) => { const c = new THREE.ConeGeometry(rad, h, 14, 1); c.translate(0, y, 0); return c; };
     const blob = (rad, x, y, z) => { const s = new THREE.IcosahedronGeometry(rad, 2); s.translate(x, y, z); return s; };
@@ -752,29 +752,31 @@ class World {
     const cnt = { trunk: 0, p1: 0, p2: 0, p3: 0, l1: 0, l2: 0, l3: 0 };
     const put = (k2, c) => { IM[k2].setMatrixAt(cnt[k2], M); if (c) IM[k2].setColorAt(cnt[k2], c); cnt[k2]++; };
     for (let i = 0; i < nT; i++) {
-      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 14 : LAKE.zMax + 14, depth = Math.pow(r(), 1.5) * 330;
+      const side = r() < 0.5 ? -1 : 1, edge = side < 0 ? LAKE.zMin - 7 : LAKE.zMax + 7, depth = Math.pow(r(), 1.9) * 330;
       const x = (r() - 0.5) * SCN, z = edge + side * depth;
       if (side < 0 && depth < 40 && Math.abs(x - 100) < 75) continue; // grandstand + tower
-      if (n2(x * 0.5, z * 0.5) > 0.9 && depth > 30) continue;        // open glades
-      const sc = (0.6 + r() * 0.9) * (1 + depth / 500);
+      if (side > 0 && depth < 26 && Math.abs(x + 40) < 70) continue;  // club: docks, boathouses, boardwalk
+      if (n2(x * 0.5, z * 0.5) > 1.15 && depth > 60) continue;       // a few open glades deep in the forest
+      const sc = (1.6 + r() * 1.3) * (1 + depth / 600); // tall trees: 10–20 m
       E.set((r() - 0.5) * 0.08, r() * 6.28, (r() - 0.5) * 0.08); Q.setFromEuler(E);
       Pv.set(x, groundY(x, z, side) - 0.25, z); Sv.set(sc, sc * (0.85 + r() * 0.45), sc);
       M.compose(Pv, Q, Sv); put('trunk');
-      if (r() < 0.55) { const h = 0.29 + r() * 0.06, l = 0.1 + r() * 0.07; for (const [k2, d] of [['p1', 0], ['p2', 0.02], ['p3', 0.04]]) { C.setHSL(h, 0.38, l + d); put(k2, C); } }
-      else { const h = 0.19 + r() * 0.11, l = 0.15 + r() * 0.09, s2 = 0.35 + r() * 0.15; for (const [k2, d] of [['l1', 0], ['l2', 0.03], ['l3', -0.02]]) { C.setHSL(h + d * 0.5, s2, l + d); put(k2, C); } }
+      if (r() < 0.04) { const h = 0.29 + r() * 0.06, l = 0.1 + r() * 0.07; for (const [k2, d] of [['p1', 0], ['p2', 0.02], ['p3', 0.04]]) { C.setHSL(h, 0.38, l + d); put(k2, C); } }
+      else { const h = 0.23 + r() * 0.08, l = 0.11 + r() * 0.08, s2 = 0.38 + r() * 0.18; /* deep summer green */ for (const [k2, d] of [['l1', 0], ['l2', 0.03], ['l3', -0.02]]) { C.setHSL(h + d * 0.5, s2, l + d); put(k2, C); } }
     }
     for (const k2 in IM) { IM[k2].count = cnt[k2]; if (IM[k2].instanceColor) IM[k2].instanceColor.needsUpdate = true; G.add(IM[k2]); }
     // ---- shoreline: reeds at the water's edge, bushes and rocks along the bank
-    const nReed = Math.round(2600 * q), nBush = Math.round(700 * q), nRock = Math.round(160 * q);
-    const reedG = new THREE.ConeGeometry(0.05, 1.6, 4, 1); reedG.translate(0, 0.8, 0);
+    const nReed = Math.round(6500 * q), nBush = Math.round(700 * q), nRock = Math.round(160 * q);
+    const reedG = new THREE.ConeGeometry(0.06, 2.4, 4, 1); reedG.translate(0, 1.2, 0); // tall reed band along both banks, as at Poti
     const reeds = new THREE.InstancedMesh(reedG, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), nReed);
     for (let i = 0; i < nReed; i++) {
       const side = r() < 0.5 ? -1 : 1, x = (r() - 0.5) * SCN; if (side < 0 && Math.abs(x - 100) < 40) { i--; continue; }
-      if (Math.sin(x * 0.05) + Math.sin(x * 0.013 + 2) < -0.4) continue; // reeds grow in clumps
-      const z = (side < 0 ? LAKE.zMin : LAKE.zMax) + side * (0.5 + r() * 6.5), sc = 0.5 + r() * 0.9;
+      if (Math.sin(x * 0.05) + Math.sin(x * 0.013 + 2) < -1.5) continue; // almost continuous, a few gaps
+      if (side > 0 && Math.abs(x + 40) < 70) continue; // club frontage
+      const z = (side < 0 ? LAKE.zMin : LAKE.zMax) + side * (-1 + r() * 7), sc = 0.6 + r() * 0.7;
       E.set((r() - 0.5) * 0.35, r() * 6.28, (r() - 0.5) * 0.35); Q.setFromEuler(E);
       Pv.set(x, 0.1, z); Sv.set(1, sc, 1); M.compose(Pv, Q, Sv); reeds.setMatrixAt(i, M);
-      C.setHSL(0.17 + r() * 0.06, 0.4, 0.22 + r() * 0.14); reeds.setColorAt(i, C);
+      C.setHSL(0.19 + r() * 0.06, 0.45, 0.26 + r() * 0.16); reeds.setColorAt(i, C);
     }
     G.add(reeds);
     const bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 2), leafM(), nBush);
@@ -805,6 +807,22 @@ class World {
     (this.crowds || (this.crowds = [])).push(crowd); G.add(crowd);
     const tower = new THREE.Mesh(new THREE.BoxGeometry(5, 7, 5), new THREE.MeshStandardMaterial({ color: 0xdfe4e8, roughness: 0.7 })); tower.position.set(RULES.BUOY_X[2] + 20, 3.5, LAKE.zMin - 4); G.add(tower);
     const win = new THREE.Mesh(new THREE.BoxGeometry(5.05, 1.4, 5.05), new THREE.MeshStandardMaterial({ color: 0x1d2a36, roughness: 0.1, metalness: 0.6 })); win.position.set(RULES.BUOY_X[2] + 20, 5.6, LAKE.zMin - 4); G.add(win);
+    // ---- club on the far bank: wooden boardwalk, jetties, white-roofed sheds and a red-roofed boathouse
+    const wood = this._woodM || (this._woodM = new THREE.MeshStandardMaterial({ color: 0x9a7b55, roughness: 0.9 }));
+    const wall = this._wallM || (this._wallM = new THREE.MeshStandardMaterial({ color: 0xf1eee8, roughness: 0.8 }));
+    const roofW = this._roofW || (this._roofW = new THREE.MeshStandardMaterial({ color: 0xfafafa, roughness: 0.5 }));
+    const roofR = this._roofR || (this._roofR = new THREE.MeshStandardMaterial({ color: 0x8c2a1e, roughness: 0.7 }));
+    const zC = LAKE.zMax, box = (w, h, d, m, x, y, z, ry = 0) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); b.rotation.y = ry; b.castShadow = b.receiveShadow = true; G.add(b); return b; };
+    box(140, 0.25, 3, wood, -40, 0.55, zC + 1.5);                                  // boardwalk along the water
+    for (const x of [-95, -55, -10, 20]) box(2.2, 0.22, 9, wood, x, 0.5, zC - 3);   // jetties into the lake
+    for (const [x, w, d] of [[-88, 10, 7], [-70, 8, 6], [-28, 12, 8], [8, 9, 7]]) { box(w, 3, d, wall, x, 2.2, zC + 7 + d / 2); box(w + 1, 0.35, d + 1, roofW, x, 3.9, zC + 7 + d / 2); }
+    box(14, 4.2, 9, wall, -48, 2.4, zC + 12); // boathouse
+    box(15, 0.4, 10.5, roofR, -48, 4.8, zC + 12);
+    const tentM = this._tentM || (this._tentM = new THREE.MeshStandardMaterial({ color: 0x1f5fd1, roughness: 0.6, side: THREE.DoubleSide }));
+    for (const x of [RULES.BUOY_X[2] + 8, RULES.BUOY_X[2] + 13, RULES.BUOY_X[2] + 30]) { // blue pop-up tents by the judges
+      const t = new THREE.Mesh(new THREE.ConeGeometry(2.4, 0.9, 4, 1, true), tentM); t.rotation.y = Math.PI / 4; t.position.set(x, 2.95, LAKE.zMin - 3); G.add(t);
+      for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) { const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.5, 5), wall); leg.position.set(x + dx, 1.25, LAKE.zMin - 3 + dz); G.add(leg); }
+    }
     const ban = new THREE.Mesh(new THREE.PlaneGeometry(40, 2.2), new THREE.MeshBasicMaterial({ map: this._banTex || (this._banTex = bannerTexture('WATERSKI SLALOM  •  POTI LAKE CLUB', '#0b2a4a', '#ffffff')), fog: true }));
     ban.position.set(100, 8.4, zS + 2.05); G.add(ban);
     return G;
