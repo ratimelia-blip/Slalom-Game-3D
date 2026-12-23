@@ -654,6 +654,29 @@ class Lens {
 // ---------------------------------------------------------------- the world
 // Scenery repeats every SET metres along the lake so Endless can run forever:
 // the whole venue snaps forward by whole sets when the camera passes a set.
+// Poti Lake footbridge: two white portal towers on the banks, sagging main cables with hangers, a light deck with railings
+function buildBridge() {
+  const G = new THREE.Group(), W = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.45, metalness: 0.25 });
+  const zA = LAKE.zMin - 5, zB = LAKE.zMax + 5, zm = (zA + zB) / 2, half = (zB - zA) / 2, deckY = 5.2, topY = 17, mid = deckY + 1.6, hw = 1.7;
+  const add = (geo, x, y, z) => { const m = new THREE.Mesh(geo, W); m.position.set(x, y, z); m.castShadow = true; G.add(m); return m; };
+  add(new THREE.BoxGeometry(3.2, 0.45, zB - zA + 60), 0, deckY, zm);                       // deck, running onto both banks
+  for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.08, 0.08, zB - zA + 60), sx * 1.55, deckY + 1.1, zm); // handrails
+  const bal = new THREE.InstancedMesh(new THREE.BoxGeometry(0.05, 1.1, 0.05), W, 2 * Math.ceil((zB - zA + 60) / 1.5)); let bi = 0; const M = new THREE.Matrix4();
+  for (let z = zA - 30; z <= zB + 30; z += 1.5) for (const sx of [-1, 1]) { M.makeTranslation(sx * 1.55, deckY + 0.55, z); bal.setMatrixAt(bi++, M); }
+  bal.count = bi; G.add(bal);
+  for (const zt of [zA, zB]) {                                                               // portal towers
+    for (const sx of [-1, 1]) add(new THREE.CylinderGeometry(0.32, 0.42, topY, 16), sx * hw, topY / 2, zt);
+    add(new THREE.BoxGeometry(hw * 2 + 0.6, 0.55, 0.55), 0, topY - 0.3, zt); add(new THREE.BoxGeometry(hw * 2 + 0.4, 0.4, 0.45), 0, deckY - 0.6, zt);
+  }
+  const tube = (pts, r) => add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), Math.max(8, pts.length * 3), r, 8, false), 0, 0, 0);
+  const cableY = z => mid + (topY - mid) * ((z - zm) / half) ** 2;                           // parabolic sag between the towers
+  for (const sx of [-1, 1]) {
+    const pts = []; for (let i = 0; i <= 40; i++) { const z = zA + (zB - zA) * i / 40; pts.push(new THREE.Vector3(sx * hw, cableY(z), z)); } tube(pts, 0.09);
+    for (const [zt, dir] of [[zA, -1], [zB, 1]]) tube([new THREE.Vector3(sx * hw, topY - 0.3, zt), new THREE.Vector3(sx * (hw + 1), 0.6, zt + dir * 24)], 0.08); // backstays
+    for (let z = zA + 3; z < zB - 1; z += 3) { const h = cableY(z) - deckY; add(new THREE.CylinderGeometry(0.025, 0.025, h, 4), sx * hw, deckY + h / 2, z); } // hangers
+  }
+  return G;
+}
 const SCN = RULES.SET * 2; // scenery tile length (two sets = 492 m)
 function buoyMat(color, emissive = 0x000000) { return new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.02, emissive, emissiveIntensity: 0 }); }
 function makeBuoy(r, mat) {
@@ -686,6 +709,7 @@ class World {
     for (let k = -1; k <= 1; k++) { const tile = this.buildVenueTile(k); tile.position.x = k * SCN; this.venue.add(tile); }
     this.buildFar();
     this.course = this.buildCourse(); S.add(this.course.group);
+    const br = buildBridge(); br.position.x = RULES.EXIT + 420; this.course.group.add(br); // Poti's white suspension footbridge, far ahead down the lake
     this.prevCourse = this.buildCourse(); S.add(this.prevCourse.group); // the set just skied, in Endless
     for (const g of [...this.prevCourse.entry, ...this.prevCourse.exit]) g.visible = false;
     this.prevCourse.ringM.forEach(m => m.opacity = 0.6); this.prevCourse.turnM.forEach(m => m.emissiveIntensity = 0.3);
