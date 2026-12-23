@@ -509,25 +509,16 @@ class Rope {
 
 // ---------------------------------------------------------------- particles (spray)
 const sprayVS = `
-attribute float aSize; attribute float aLife; attribute float aSeed; attribute float aKind;
-varying float vLife; varying float vSeed; varying float vKind;
+attribute float aSize; attribute float aLife; attribute float aSeed;
+varying float vLife; varying float vSeed;
 uniform float uScale;
-void main(){ vLife = aLife; vSeed = aSeed; vKind = aKind; vec4 mv = modelViewMatrix * vec4(position,1.0);
+void main(){ vLife = aLife; vSeed = aSeed; vec4 mv = modelViewMatrix * vec4(position,1.0);
   gl_PointSize = aSize * uScale / max(0.2, -mv.z); gl_Position = projectionMatrix * mv; }`;
 const sprayFS = `
-varying float vLife; varying float vSeed; varying float vKind; uniform vec3 uCol;
-float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+varying float vLife; varying float vSeed; uniform vec3 uCol;
 void main(){ vec2 c = gl_PointCoord - 0.5; float d = length(c); if (d > 0.5) discard;
-  float life = clamp(vLife, 0.0, 1.0);
-  if (vKind > 1.5) { // mist: big soft billowing puff, fades as it spreads
-    vec2 q = gl_PointCoord * 3.0 + vSeed * 17.0; float cl = n(q) * 0.6 + n(q * 2.3) * 0.4;
-    float a = smoothstep(0.5, 0.0, d) * smoothstep(0.25, 0.75, cl + 0.25 - d) * life * life * 0.13;
-    gl_FragColor = vec4(uCol * (0.82 + 0.3 * (0.5 - c.y)), a); return; }
-  // droplet sheet: dense core with ragged edge, lit from above
-  float edge = 0.5 - 0.18 * n(gl_PointCoord * 6.0 + vSeed * 31.0);
-  float a = smoothstep(edge, edge * 0.35, d) * life * (0.6 + 0.3 * vSeed);
-  gl_FragColor = vec4(uCol * (0.78 + 0.35 * (0.5 - c.y) + 0.15 * (1.0 - d)), a); }`;
+  float a = smoothstep(0.5, 0.1, d) * clamp(vLife, 0.0, 1.0) * (0.55 + 0.25*vSeed);
+  gl_FragColor = vec4(uCol * (0.85 + 0.25*(1.0-d)), a); }`;
 class Spray {
   constructor(n = 4000) {
     this.n = n; this.i = 0;
@@ -540,7 +531,6 @@ class Spray {
     g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
     g.setAttribute('aLife', new THREE.BufferAttribute(this.life, 1));
     g.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1));
-    this.kindF = new Float32Array(n); g.setAttribute('aKind', new THREE.BufferAttribute(this.kindF, 1));
     this.mat = new THREE.ShaderMaterial({ vertexShader: sprayVS, fragmentShader: sprayFS, transparent: true, depthWrite: false,
       uniforms: { uScale: { value: 300 }, uCol: { value: new THREE.Color(0.92, 0.96, 1.0) } } });
     this.points = new THREE.Points(g, this.mat); this.points.frustumCulled = false;
@@ -549,15 +539,15 @@ class Spray {
     const i = this.i; this.i = (this.i + 1) % this.n;
     this.p[i * 3] = x; this.p[i * 3 + 1] = y; this.p[i * 3 + 2] = z;
     this.v[i * 3] = vx; this.v[i * 3 + 1] = vy; this.v[i * 3 + 2] = vz;
-    this.life[i] = 1; this.max[i] = life; this.size[i] = size; this.kind[i] = kind; this.kindF[i] = kind;
+    this.life[i] = 1; this.max[i] = life; this.size[i] = size; this.kind[i] = kind;
   }
   burst(x, z, strength, dirx = 0, dirz = 0) {
-    const n = Math.min(700, 60 + strength * 40);
+    const n = Math.min(500, 40 + strength * 22);
     for (let k = 0; k < n; k++) {
       const a = Math.random() * 6.283, r = Math.random();
       const up = (2 + Math.random() * 5) * (0.4 + strength * 0.07);
       const out = (0.5 + r * 3) * (0.4 + strength * 0.05);
-      this.emit(x + Math.cos(a) * r * 0.6, 0.05, z + Math.sin(a) * r * 0.6, Math.cos(a) * out + dirx * 0.35, up, Math.sin(a) * out + dirz * 0.35, 0.05 + Math.random() * 0.12, 0.6 + Math.random() * 1.0);
+      this.emit(x + Math.cos(a) * r * 0.6, 0.05, z + Math.sin(a) * r * 0.6, Math.cos(a) * out + dirx * 0.35, up, Math.sin(a) * out + dirz * 0.35, 0.18 + Math.random() * 0.4, 0.8 + Math.random() * 1.4);
     }
   }
   update(dt, underwater) {
@@ -570,9 +560,8 @@ class Spray {
         this.v[j + 1] += 3 * dt; this.v[j] *= 0.98; this.v[j + 2] *= 0.98;
         if (this.p[j + 1] > -0.02) this.life[i] = 0;
       } else {
-        const mist = k === 2, drag = Math.exp(-dt * (mist ? 2.8 : 1.4)); // mist hangs in the air and spreads, droplets fly and fall
-        this.v[j + 1] -= (mist ? 2.5 : 9.81) * dt; this.v[j] *= drag; this.v[j + 2] *= drag; if (mist) this.v[j + 1] *= drag;
-        this.size[i] *= 1 + dt * (mist ? 1.1 : 0.15);
+        this.v[j + 1] -= 9.81 * dt; const drag = Math.exp(-dt * 1.6); this.v[j] *= drag; this.v[j + 2] *= drag;
+        this.size[i] *= 1 + dt * 0.6;
         if (this.p[j + 1] < 0 && this.v[j + 1] < 0) this.life[i] = Math.min(this.life[i], 0.05);
       }
       this.p[j] += this.v[j] * dt; this.p[j + 1] += this.v[j + 1] * dt; this.p[j + 2] += this.v[j + 2] * dt;
@@ -748,7 +737,7 @@ class World {
     this.skier = new SkierModel(opts.look); S.add(this.skier.g);
     loadRider().then(sc => this.skier.attachRider(sc)).catch(e => console.warn('rider not loaded', e));
     this.rope = new Rope(); S.add(this.rope.mesh);
-    this.spray = new Spray(this.quality === 'low' ? 2000 : this.quality === 'med' ? 5000 : 8000); S.add(this.spray.points);
+    this.spray = new Spray(this.quality === 'low' ? 1500 : 4000); S.add(this.spray.points);
     this.trail = []; this.ripples = []; this.ripI = 0;
     this.pylonW = new THREE.Vector3();
     this.setOffset(0);
@@ -962,21 +951,16 @@ class World {
       const tu = u.uTrail.value;
       for (let i = 0; i < 48; i++) { const t = this.trail[i]; if (t) tu[i].set(t.x, t.z, t.age, t.s); else tu[i].set(0, 0, 0, 0); }
     }
-    // rooster tail: in a hard cut the ski edge throws a curved sheet of water sideways and up (3–4 m high), with mist behind it
+    // rooster tail: a slalom ski throws a wall of spray off its edge in the turns
     if (onWater && snap.speed > 6) {
-      const lean = Math.abs(snap.roll), cut = clamp((lean - 0.3) / 0.8, 0, 1), sp = snap.speed / snap.K, q = this.quality === 'low' ? 0.5 : this.quality === 'med' ? 0.8 : 1;
-      const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1);
-      const n = Math.floor((2 + lean * 4 + cut * 40) * q);
+      const lean = Math.abs(snap.roll), n = Math.floor(clamp(snap.speed / (6 * snap.K), 1, 6) * (this.quality === 'low' ? 1 : 2) * (0.5 + lean * 1.6));
+      const cy = Math.cos(snap.yaw), sy = Math.sin(snap.yaw), side = -(Math.sign(snap.roll) || 1), sp = snap.speed / snap.K;
       for (let k = 0; k < n; k++) {
-        const t = Math.random(), back = -0.3 - t * 0.6;              // along the rear half of the ski
-        const sheet = Math.random(), up = (0.6 + sheet * (1.5 + cut * 8.5)) * (0.7 + 0.3 * Math.min(1, sp / 15)), out = (0.8 + (1 - sheet) * 2 + cut * 5) * (0.6 + Math.random() * 0.6);
-        this.spray.emit(snap.x + cy * back + sy * side * 0.14, 0.04, snap.z + sy * back - cy * side * 0.14,
-          sp * 0.18 * cy - sy * side * out, up, sp * 0.18 * sy + cy * side * out,
-          0.04 + Math.random() * (0.05 + cut * 0.08), 0.45 + Math.random() * (0.4 + cut * 0.5), 0);
+        const back = -0.45 - Math.random() * 0.35, out = (1 + Math.random() * 2.5) * (0.35 + lean * 1.4);
+        this.spray.emit(snap.x + cy * back + sy * side * 0.12, 0.05, snap.z + sy * back - cy * side * 0.12,
+          sp * 0.12 * cy - sy * side * out, 0.8 + Math.random() * (1.2 + lean * 3), sp * 0.12 * sy + cy * side * out,
+          0.07 + Math.random() * 0.12, 0.5 + Math.random() * 0.6);
       }
-      if (cut > 0.15 && Math.random() < 0.5 + cut * 0.5) for (let k = 0; k < Math.ceil(cut * 3 * q); k++) // mist cloud
-        this.spray.emit(snap.x - cy * 0.6 + sy * side * (0.5 + Math.random()), 0.6 + Math.random() * cut * 1.6, snap.z - sy * 0.6 - cy * side * (0.5 + Math.random()),
-          sp * 0.1 * cy - sy * side * (1 + cut * 3), 0.6 + Math.random() * cut * 2.5, sp * 0.1 * sy + cy * side * (1 + cut * 3), 0.35 + Math.random() * 0.45, 0.9 + Math.random() * 0.9, 2);
     }
     if (Math.random() < 0.8) for (const s of [-1, 1]) this.spray.emit(snap.boatX - 3.3, 0.1, s * (0.9 + Math.random() * 0.4), 6 + Math.random() * 3, 0.6 + Math.random() * 1.2, s * (0.6 + Math.random()), 0.15 + Math.random() * 0.2, 0.8);
     this.spray.update(dt, cam.position.y < 0);
