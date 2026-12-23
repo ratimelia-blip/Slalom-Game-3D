@@ -96,14 +96,18 @@ export function skeleton(pose) {
   // handle hand-hold: low at the hips; reaching pushes it toward the boat
   const hx = chest[0] + 0.28 + 0.5 * reach - 0.1 * arms, hy = hipH + 0.04 + 0.38 * reach + 0.6 * arms;
   L[7] = [hx, hy, -0.14 - 0.4 * arms]; L[8] = [hx, hy, 0.14 + 0.4 * arms];
+  let freeI = -1;
   if (one > 0) { // one hand stays on the handle, the other swings out for balance through the turn
-    const free = (pose.oneSide ?? 1) > 0 ? 8 : 7, sd = free === 8 ? 1 : -1, o = L[free];
-    L[free] = [lerp(o[0], chest[0] - 0.22, one), lerp(o[1], chest[1] + 0.04, one), lerp(o[2], 0.8 * sd, one)]; // free arm straight out at shoulder height
+    const free = (pose.oneSide ?? 1) > 0 ? 8 : 7, sd = free === 8 ? 1 : -1, o = L[free]; freeI = free;
+    L[free] = [lerp(o[0], chest[0] + 0.12, one), lerp(o[1], chest[1] - 0.1 - 0.42 * clamp(Math.abs(pose.roll ?? 0) / 1.1, 0, 1), one), lerp(o[2], 0.74 * sd, one)]; // free arm out to the side, a little forward and just below shoulder height (not swung back)
   }
   L[9] = [1.02, 0.03, 0]; L[10] = [-0.66, 0.03, 0]; L[11] = L[9].slice(); L[12] = L[10].slice();
   // counter-rotation: chest, head and hands face the boat more than the ski does
   const tw = angDiff(pose.torsoYaw ?? pose.yaw, pose.yaw), ct = Math.cos(tw), st = Math.sin(tw);
-  for (const i of [0, 1, 7, 8]) { const x = L[i][0] - hipB, z = L[i][2]; L[i] = [hipB + x * ct - z * st, L[i][1], x * st + z * ct]; }
+  for (const i of [0, 1, 7, 8]) {
+    // the free arm reaches out across the line of travel, so it does not turn with the chest (otherwise it swings back past the tail)
+    const k = i === freeI ? 1 - one : 1, c2 = k === 1 ? ct : Math.cos(tw * k), s2 = k === 1 ? st : Math.sin(tw * k);
+    const x = L[i][0] - hipB, z = L[i][2]; L[i] = [hipB + x * c2 - z * s2, L[i][1], x * s2 + z * c2]; }
   const cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch), cr = Math.cos(pose.roll), sr = Math.sin(pose.roll);
   return L.map(([lx, ly, lz]) => {
     const y1 = ly * cr - lz * sr, z1 = ly * sr + lz * cr;
