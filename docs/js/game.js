@@ -302,7 +302,7 @@ const _r = Array.from({ length: 13 }, () => new THREE.Vector3()), _rq = [new THR
 let _boatP = null;
 const loadBoatGLB = () => _boatP || (_boatP = new GLTFLoader().loadAsync('models/boat.glb').then(g => {
   const sc = g.scene, k = 6.7 / 1.9; sc.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  sc.rotation.y = Math.PI; sc.scale.setScalar(k); sc.position.set(-0.3 + 0.033 * k, -0.6 + 0.308 * k, 0.001 * k); return sc; }));
+  sc.rotation.y = Math.PI; sc.scale.setScalar(k); sc.position.set(-0.3 + 0.033 * k, -0.3 + 0.308 * k, 0.001 * k); sc.rotation.z = -0.025; /* sits up on the plane, nearly level (group already pitches 0.04 bow-up) */ return sc; }));
 let _riderP = null; // the GLB is loaded once and reused by every world (new run = new world)
 const loadRider = () => _riderP || (_riderP = new GLTFLoader().loadAsync('models/rider.glb').then(g => g.scene));
 class SkierModel {
