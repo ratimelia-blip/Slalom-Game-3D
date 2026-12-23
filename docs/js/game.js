@@ -298,6 +298,11 @@ function skiGeometry() {
 }
 
 const _r = Array.from({ length: 13 }, () => new THREE.Vector3()), _rq = [new THREE.Quaternion(), new THREE.Quaternion(), new THREE.Quaternion()];
+// boat GLB: modelled bow toward -x, 1.9 units long, pylon top at (0.033, 0.286); turned bow-forward, scaled to 6.7 m, pylon on the sim's tow point
+let _boatP = null;
+const loadBoatGLB = () => _boatP || (_boatP = new GLTFLoader().loadAsync('models/boat.glb').then(g => {
+  const sc = g.scene, k = 6.7 / 1.9; sc.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  sc.rotation.y = Math.PI; sc.scale.setScalar(k); sc.position.set(-0.3 + 0.033 * k, -0.6 + 0.308 * k, 0.001 * k); return sc; }));
 let _riderP = null; // the GLB is loaded once and reused by every world (new run = new world)
 const loadRider = () => _riderP || (_riderP = new GLTFLoader().loadAsync('models/rider.glb').then(g => g.scene));
 class SkierModel {
@@ -734,6 +739,8 @@ class World {
     for (const g of [...this.prevCourse.entry, ...this.prevCourse.exit]) g.visible = false;
     this.prevCourse.ringM.forEach(m => m.opacity = 0.6); this.prevCourse.turnM.forEach(m => m.emissiveIntensity = 0.3);
     this.boat = buildBoat(); S.add(this.boat);
+    loadBoatGLB().then(sc => { // 3D model of the club boat (from the user's photo, logos removed); the simple boat stays as a fallback
+      for (const c of this.boat.children) c.visible = false; sc.removeFromParent(); this.boat.add(sc); }).catch(e => console.warn('boat model not loaded', e));
     this.skier = new SkierModel(opts.look); S.add(this.skier.g);
     loadRider().then(sc => this.skier.attachRider(sc)).catch(e => console.warn('rider not loaded', e));
     this.rope = new Rope(); S.add(this.rope.mesh);
